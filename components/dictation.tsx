@@ -2,23 +2,22 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2Icon, MicIcon } from "lucide-react";
-import { useSettingsDialog } from "@/components/settings/settings-dialog";
 import { Hint } from "@/components/ui/hint";
-import { deepgramListenUrl, type DictationLanguage } from "@/src/core";
+import { dictationListenUrl, type DictationLanguage } from "@/src/core";
 import { useDictationLanguage } from "@/components/dictation-preference";
 import { setDictationActive } from "@/components/dictation-state";
 import { dispatchFocusedPluginShortcut } from "@/components/plugin-input-focus";
 export { isDictationActive } from "@/components/dictation-state";
 
 /**
- * Voice dictation — the cloud engine (STT wave 1, 2026-09-17).
+ * Voice dictation — local engine (cloud transport removed on this fork).
  *
- * Architecture (docs/research/stt.md): the renderer captures mic audio in
- * an AudioWorklet (public/worklets/pcm-capture.js → linear16 16kHz mono),
- * opens the Deepgram streaming WebSocket DIRECTLY (audio never loops
- * through our server) with a short-lived token minted by /api/stt/token
- * (the real key stays server-side), and streams frames while it listens.
- * Finals append into the PRIMARY INPUT (see below).
+ * Architecture: the renderer captures mic audio in an AudioWorklet
+ * (public/worklets/pcm-capture.js → linear16 16kHz mono) and opens the
+ * loopback bridge WebSocket (ws://127.0.0.1:8765) — audio never leaves
+ * the machine and the server is never in the audio path. The bridge speaks
+ * the Results protocol this component already consumed, so only the URL
+ * changed. Finals append into the PRIMARY INPUT (see below).
  *
  * Ported patterns from the owner's pi `dictate` extension (his words:
  * "very well tuned") — see ~/.pi/agent/extensions/dictate:
@@ -31,7 +30,7 @@ export { isDictationActive } from "@/components/dictation-state";
  *   - dB mapping floor −50 / ceiling −10: the sweet spot for showing
  *     conversational speech as mid-height bars without pegging.
  *   - stop: mic dies FIRST (no more audio enqueues), then CloseStream,
- *     then a 3s safety net in case Deepgram never closes the socket.
+ *     then a 3s safety net in case the bridge never closes the socket.
  *   - interim_results=false, endpointing=300: his live-tuned params — no
  *     partial hypotheses, finals commit ~300ms after a pause (owner
  *     round 1: live words are distracting and shift the meter; the
@@ -40,7 +39,7 @@ export { isDictationActive } from "@/components/dictation-state";
  * Owner round 2 (2026-09-17, second live test):
  *   - DEFERRED transcript: finals accumulate in a buffer during the run
  *     and flush into the primary input ONCE, when the dictation ends
- *     (click-again/Esc → Deepgram flushes its last finals → socket close
+ *     (click-again/Esc → the bridge flushes its last finals → socket close
  *     → one joined append). Nothing textual renders while recording —
  *     only the meter. Live output may return as a toggleable setting at
  *     the settings milestone; deferred is the only behavior for now.
@@ -68,13 +67,13 @@ export { isDictationActive } from "@/components/dictation-state";
  * optimistic meter stays): the old start path serialized [token ∥ mic] →
  * NEW AudioContext → addModule fetch → WSS handshake, and DROPPED every
  * frame that arrived before the socket was OPEN — the first seconds of
- * speech never reached Deepgram. Now:
+ * speech never reached the bridge. Now:
  *   - QUEUE-DON'T-DROP (A): frames arriving before OPEN buffer (capped,
  *     oldest dropped) and flush in order on open — captured speech is
  *     never lost, wherever in setup it lands.
  *   - PARALLEL HANDSHAKE (B, mic-gated): the handshake starts the moment
  *     the capture graph is live, not after it. Mic-gated, NOT token-gated:
- *     an OS TCC prompt can outlive Deepgram's 10s idle timeout.
+ *     an OS TCC prompt can outlive the bridge's patience.
  *   - PERSISTENT GRAPH (C): one app-lifetime AudioContext + a memoized
  *     worklet module — per-run contexts paid context creation AND a
  *     worklet-module fetch on every start (through the dev server in dev).
@@ -87,9 +86,9 @@ export { isDictationActive } from "@/components/dictation-state";
  */
 
 /*
- * Deepgram streaming params (the owner's live-tuned dictate config): nova-3,
- * endpointing=300, no interims. Silence streams too (the worklet never
- * pauses), so the socket never idles — no KeepAlive needed.
+ * Bridge streaming params: each frame is linear16 16kHz mono, finals only,
+ * endpointing is the bridge's business. Silence streams too (the worklet
+ * never pauses), so the socket never idles — no KeepAlive needed.
  */
 // URL construction lives in the browser-safe core; only language varies.
 
@@ -100,16 +99,14 @@ export const METER_TICK_MS = 60;
 /** Rolling history: 48 cells × 60ms ≈ 2.9s of recent loudness. */
 export const METER_CELLS = 48;
 
-/** The Deepgram key's id in the keys store (the env-var name — the Keys
+/** The former speech key's id in the keys store (the env-var name — the Keys
  *  section's openRow state and the PUT /api/keys/:id seam). */
 export const DEEPGRAM_KEY_ID = "DEEPGRAM_API_KEY";
 
-/** The client-authored KEYLESS line (zero-keys wave, owner 2026-09-25):
- * the token route's raw 503 message is dev-speak ("add it to auth.json
- * (desktop) or .env.local (dev)") — the surface says the short truth
- * instead. Exported for pins; the errored idle button's click recognizes
- * it and deep-links Settings → Keys → the Deepgram row. */
-export const DICTATION_KEYLESS = "Dictation needs a Deepgram key";
+/** The client-authored BRIDGE line: dictation is loopback-only on this fork,
+ * so an unreachable bridge is the only start-side failure worth naming.
+ * Exported for pins; the errored button keeps its retry click. */
+export const DICTATION_NO_BRIDGE = "Dictation needs the local speech bridge on 127.0.0.1:8765";
 export const DICTATION_ACTIVE_ELSEWHERE = "Dictation is active elsewhere";
 
 // Mounted controllers do not claim capture. Only start() acquires the single
@@ -143,55 +140,6 @@ function registerController(id: symbol, controller: { primary: boolean; toggle: 
 		}
 	};
 }
-
-/** Mint a fresh short-lived token (the route holds the real key
- *  server-side). Module-level: the start path's warm cache and the
- *  reconnect path both bottom out here. The keyless 503 (no
- *  DEEPGRAM_API_KEY) is the route's ONLY 503 — the raw message is
- *  dev-speak, so the error becomes the short client-authored line
- *  (zero-keys wave, owner 2026-09-25). */
-async function mintFreshToken(): Promise<string> {
-	// Local STT bridge (Nemotron 3.5): loopback only, no cloud token.
-	return "local";
-}
-
-/** Warm-token cache (mitigation D, owner 2026-09-27): the click path takes
- *  the cached promise instead of a remote mint. TTL keeps a cached token
- *  from going stale (self-heal anyway: a rejected handshake rides the
- *  reconnect-once path with a FRESH mint); a failed mint resets the cache
- *  so the next call re-mints — the honest error path stays honest.
- *  refresh() re-mints in the background (page mount, run end); its
- *  failures are silently tolerated (a keyless pre-mint just doesn't warm). */
-export const WARM_TOKEN_TTL_MS = 3 * 60_000;
-
-export type WarmMinter = { mint: () => Promise<string>; refresh: () => void };
-
-export function createWarmMinter(
-	mint: () => Promise<string>,
-	now: () => number = Date.now,
-	ttlMs: number = WARM_TOKEN_TTL_MS,
-): WarmMinter {
-	let warm: { p: Promise<string>; at: number } | null = null;
-	const m: WarmMinter = {
-		mint: () => {
-			if (!warm || now() - warm.at > ttlMs) {
-				const p = mint().catch((e: unknown) => {
-					warm = null; // failed mint: next call re-mints
-					throw e;
-				});
-				warm = { p, at: now() };
-			}
-			return warm.p;
-		},
-		refresh: () => {
-			warm = null;
-			m.mint().catch(() => {}); // background best-effort
-		},
-	};
-	return m;
-}
-
-const warmTokens = createWarmMinter(mintFreshToken);
 
 /* Persistent capture graph (mitigation C, owner 2026-09-27): one
  * app-lifetime AudioContext + a module-load memo. Created under the
@@ -307,7 +255,7 @@ export type Dictation = {
 	stop: () => void;
 	/** FINISH, THEN CONTINUE (owner, 2026-10-01 "nothing gets lost" round):
 	 *  if a run is live, stop it and resolve only when the run has fully
-	 *  ended — Deepgram's last finals have landed in the target field. A
+	 *  ended — the bridge's last finals have landed in the target field. A
 	 *  submit path awaits this before building its payload, so a learner
 	 *  who forgets to stop dictation before Enter never loses the spoken
 	 *  reasoning. Idle → resolves immediately (the common no-run submit
@@ -320,9 +268,7 @@ export type Dictation = {
 	 *  semantics (owner, 2026-09-17 round 3): Esc is a cancel, not a stop —
 	 *  before, it flushed exactly like the toggle did. */
 	cancel: () => void;
-	/** Clear the terminal error without starting a run (zero-keys wave):
-	 * the keyless click leaves for Settings and the surface must come
-	 * back clean. */
+	/** Clear the terminal error without starting a run. */
 	clearError: () => void;
 };
 
@@ -389,6 +335,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 	const waitersRef = useRef<Array<{ resolve: () => void; reject: (error: unknown) => void }>>([]);
 	const appendFailureRef = useRef<{ error: unknown } | null>(null);
 	const appendPendingRef = useRef(false);
+	/** In-flight live appends (one per committed final). A plugin's async
+	 *  onTranscript is part of finishing, so cleanup() must settle these
+	 *  before it releases finish() — otherwise a sender reads the draft. */
+	const liveAppendsRef = useRef<Promise<unknown>[]>([]);
 
 	/** Flush into this run's fixed destination. Called exactly once at cleanup; the
 	 *  buffer clears itself so double-cleanup is a no-op. */
@@ -400,7 +350,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 	}, []);
 
 	/** Full teardown of one run's machinery. Idempotent; generation-guarded by callers. */
-	const cleanup = useCallback((warmNext = true) => {
+	const cleanup = useCallback(() => {
 		const endGen = ++genRef.current;
 		let appended: unknown;
 		// A second cleanup (cancel/dispose) cannot turn an unfinished async
@@ -414,6 +364,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 		} catch (error) {
 			failure = { error };
 		}
+		/** Live deltas still landing: finish() must settle after them, and a
+		 *  rejected append must reject it (fail the send, not lose the text). */
+		const liveSettled = liveAppendsRef.current.length > 0
+			? Promise.all(liveAppendsRef.current.splice(0))
+			: null;
 		if (safetyRef.current) {
 			clearTimeout(safetyRef.current);
 			safetyRef.current = null;
@@ -450,29 +405,28 @@ export function useDictation({ append, destination = "primary", disabled = false
 				if (failed) waiter.reject(failed.error);
 				else waiter.resolve();
 			}
-			if (warmNext) warmTokens.refresh();
 		};
-		if (appended && typeof (appended as PromiseLike<unknown>).then === "function") {
+		if (liveSettled || (appended && typeof (appended as PromiseLike<unknown>).then === "function")) {
 			appendPendingRef.current = true;
 			setPhase("stopping");
 			// Both branches consume the promise, including stop-without-finish.
-			void Promise.resolve(appended).then(() => complete(null), (error: unknown) => complete({ error }));
+			const done = liveSettled ? liveSettled.then(() => appended) : Promise.resolve(appended);
+			void done.then(() => complete(failure), (error: unknown) => complete({ error }));
 		} else complete(failure);
 	}, [flush, owner, setPhase]);
 
-	/** Open the Deepgram socket and wire its messages. `gen` guards staleness. */
+	/** Open the loopback bridge socket and wire its messages. `gen` guards
+	 *  staleness. The bridge speaks the Results protocol, so nothing but the
+	 *  URL differs from the cloud path this replaced. */
 	const openSocket = useCallback(
-		(gen: number, token: string, language: DictationLanguage) => {
-			// Minted JWTs authenticate via the "bearer" subprotocol — ["token",
-			// jwt] is rejected at the handshake (verified live; "token" is for
-			// raw API keys only, as in the owner's pi dictate extension).
-			const ws = new WebSocket(deepgramListenUrl(language), ["bearer", token]);
+		(gen: number, language: DictationLanguage) => {
+			const ws = new WebSocket(dictationListenUrl(language));
 			wsRef.current = ws;
 
 			ws.addEventListener("open", () => {
 				if (gen !== genRef.current) return;
 				// Mitigation A: everything captured during the handshake (or a
-				// reconnect gap) goes out now, in order — Deepgram accepts
+				// reconnect gap) goes out now, in order — the bridge accepts
 				// faster-than-realtime sends.
 				for (const frame of pendingRef.current) ws.send(frame);
 				pendingRef.current = [];
@@ -494,10 +448,14 @@ export function useDictation({ append, destination = "primary", disabled = false
 					// stays as an empty-buffer no-op; cancel keeps spoken text.
 					if (msg.is_final && text?.trim()) {
 						// append is declared void, but a destination may hand back
-						// a promise; a rejection is not the socket's problem here.
+						// a promise. Track it raw so cleanup() can settle finish()
+						// on it; the no-op catch only prevents an unhandled
+						// rejection when no finish() is waiting.
 						const applied: unknown = (destinationRef.current?.append ?? appendRef.current)(text.trim());
 						if (typeof applied === "object" && applied !== null && "then" in applied) {
-							void Promise.resolve(applied as PromiseLike<unknown>).catch(() => {});
+							const promise = Promise.resolve(applied as PromiseLike<unknown>);
+							promise.catch(() => {});
+							liveAppendsRef.current.push(promise);
 						}
 					}
 				}
@@ -510,22 +468,13 @@ export function useDictation({ append, destination = "primary", disabled = false
 					cleanup();
 					return;
 				}
-				// Abnormal close mid-run: ONE reconnect with a fresh token (the
-				// research pass: resume is our job, no SDK to lean on).
+				// Abnormal close mid-run: ONE reconnect (the research pass:
+				// resume is our job, no SDK to lean on).
 				if (reconnectsRef.current < 1) {
 					reconnectsRef.current++;
-					mintFreshToken() // always FRESH — a stale warm token is the likely culprit
-						.then((t) => {
-							if (gen === genRef.current) openSocket(gen, t, language);
-						})
-						.catch(() => {
-							if (gen === genRef.current) {
-								setError("Deepgram reconnect failed");
-								cleanup();
-							}
-						});
+					openSocket(gen, language);
 				} else {
-					setError(`Deepgram connection lost (${ev.code})`);
+					setError(`Dictation bridge connection lost (${ev.code})`);
 					cleanup();
 				}
 			});
@@ -563,14 +512,10 @@ export function useDictation({ append, destination = "primary", disabled = false
 		}
 		if (gen !== genRef.current) return;
 
-		// Mitigation D: the warm token (pre-minted at mount / after the last
-		// run) resolves ~instantly; a cold/keyless mint surfaces below. The
-		// mic is the long pole (macOS HAL + APM init) and gates everything —
-		// the token runs concurrently with it. 127.0.0.1 is a secure
-		// context, so getUserMedia works without TLS; macOS TCC prompts on
-		// first use.
-		const tokenPromise = warmTokens.mint();
-		tokenPromise.catch(() => {}); // surfaced below; no unhandled rejection
+		// The mic is the long pole (macOS HAL + APM init) and gates the
+		// handshake; there is no token to fetch now that dictation is
+		// loopback-only. 127.0.0.1 is a secure context, so getUserMedia works
+		// without TLS; macOS TCC prompts on first use.
 		const micPromise = navigator.mediaDevices.getUserMedia({
 			audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
 		});
@@ -627,19 +572,9 @@ export function useDictation({ append, destination = "primary", disabled = false
 			return;
 		}
 		if (gen !== genRef.current) return;
-		let token: string;
-		try {
-			token = await tokenPromise;
-		} catch (e) {
-			if (gen !== genRef.current) return;
-			setError(e instanceof Error ? e.message : "token unavailable");
-			cleanup();
-			return;
-		}
-		if (gen !== genRef.current) return;
-		// Mitigation B: the handshake fires the moment the graph is live,
-		// overlapping any remaining token wait — mic-gated, never before it.
-		openSocket(gen, token, language);
+		// Mitigation B: the handshake fires the moment the graph is live —
+		// mic-gated, never before it.
+		openSocket(gen, language);
 	}, [openSocket, cleanup, getLanguage, owner, primary, setPhase]);
 
 	const stop = useCallback(() => {
@@ -664,7 +599,7 @@ export function useDictation({ append, destination = "primary", disabled = false
 				cleanup();
 				return;
 			}
-			// Deepgram flushes remaining finals then closes; if it never
+			// the bridge flushes remaining finals then closes; if it never
 			// does, the safety net ends the run anyway (dictate pattern).
 			safetyRef.current = setTimeout(() => {
 				if (gen === genRef.current) cleanup();
@@ -721,12 +656,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 	// focused plugin control first, otherwise core fallback; Esc always
 	// cancels the actual recording owner rather than the focused widget.
 	useEffect(() => {
-		warmTokens.refresh(); // pre-mint at mount (mitigation D) — silent if keyless
 		return () => {
 			// Navigation cancels capture: invalidate every pending await before
 			// releasing resources, and never append into a different page's input.
 			bufferRef.current = [];
-			cleanup(false);
+			cleanup();
 		};
 	}, [cleanup]);
 	useEffect(() => registerController(owner, { primary, toggle, cancel }), [owner, primary, toggle, cancel]);
@@ -755,18 +689,14 @@ export function useDictation({ append, destination = "primary", disabled = false
  *             whole middle is the affordance, per the owner).
  *   active    optimistic from the CLICK: red stop pill + the fixed-width
  *             meter (no interim text ever shifts it). Spinner while
- *             Deepgram flushes the last final.
+ *             the bridge flushes the last final.
  *   error     the wide button again, label swapped for the failure reason
  *             (full text in the tooltip), cleared on the next click.
  */
 export function DictationBar({ dictation, disabled = false }: { dictation: Dictation; disabled?: boolean }) {
-	const { phase, error, levelRef, toggle, active, clearError, blocked } = dictation;
-	const { open: openSettings } = useSettingsDialog();
-	/** The keyless click (zero-keys wave, owner dictation trio): the errored
-	 *  idle button deep-links Settings → Keys → the Deepgram row and clears
-	 *  the error — the surface is clean when the user returns. Any other
-	 *  error keeps the old behavior (click = retry, which clears). */
-	const keyless = error === DICTATION_KEYLESS;
+	const { phase, error, levelRef, toggle, active, blocked } = dictation;
+	/** Every error keeps the old behavior: click = retry, which clears it.
+	 *  The bridge is loopback-only, so there is no key row to deep-link to. */
 	const [levels, setLevels] = useState<number[]>(() => new Array(METER_CELLS).fill(0));
 	/** Adaptive cell count (owner round 2): derived from the meter's
 	 *  measured width — narrow rows show fewer bars instead of
@@ -818,14 +748,7 @@ export function DictationBar({ dictation, disabled = false }: { dictation: Dicta
 			>
 				<button
 					type="button"
-					onClick={() => {
-						if (keyless) {
-							clearError();
-							openSettings("keys", DEEPGRAM_KEY_ID);
-						} else {
-							toggle();
-						}
-					}}
+					onClick={() => toggle()}
 					disabled={disabled || blocked}
 					aria-label={error ? `Dictation failed: ${error}` : "Start dictation"}
 					data-testid="dictation-toggle"

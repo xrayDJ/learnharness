@@ -1,8 +1,8 @@
-/** Nova-3 monolingual language codes, including documented locale aliases.
- * Source: https://developers.deepgram.com/docs/models-languages-overview
- * Multilingual is a separate mode; its supported language set differs.
+/** The dictation language table, including documented locale aliases.
+ * Inherited from the cloud provider this fork replaced; the local bridge
+ * accepts the same codes. "multi" is a separate mode.
  */
-const NOVA_3_LANGUAGES = [
+const DICTATION_LANGUAGE_TABLE = [
 	["Afrikaans", ["af", "af-ZA"]],
 	["Arabic", ["ar", "ar-AE", "ar-SA", "ar-QA", "ar-KW", "ar-SY", "ar-LB", "ar-PS", "ar-JO", "ar-EG", "ar-SD", "ar-TD", "ar-MA", "ar-DZ", "ar-TN", "ar-IQ", "ar-IR"]],
 	["Armenian", ["hy"]],
@@ -68,11 +68,11 @@ const NOVA_3_LANGUAGES = [
 	["Vietnamese", ["vi"]],
 ] as const;
 
-export type DictationLanguage = "multi" | (typeof NOVA_3_LANGUAGES)[number][1][number];
+export type DictationLanguage = "multi" | (typeof DICTATION_LANGUAGE_TABLE)[number][1][number];
 
 export const DICTATION_LANGUAGES: readonly { code: DictationLanguage; label: string }[] = [
 	{ code: "multi", label: "Multilingual" },
-	...NOVA_3_LANGUAGES.flatMap(([name, codes]) =>
+	...DICTATION_LANGUAGE_TABLE.flatMap(([name, codes]) =>
 		codes.map((code, i) => ({ code, label: i === 0 ? name : `${name} (${code})` })),
 	).sort((a, b) => a.label.localeCompare(b.label, "en")),
 ];
@@ -81,7 +81,8 @@ export function isDictationLanguage(value: unknown): value is DictationLanguage 
 	return DICTATION_LANGUAGES.some(({ code }) => code === value);
 }
 
-/** Only language varies. Local bridge (Nemotron 3.5 streaming). */
-export function deepgramListenUrl(language: DictationLanguage): string {
+/** Only language varies. The bridge is loopback-only: dictation never
+ * leaves the machine, and there is no cloud fallback to select between. */
+export function dictationListenUrl(language: DictationLanguage): string {
 	return `ws://127.0.0.1:8765/listen?language=${encodeURIComponent(language)}`;
 }
