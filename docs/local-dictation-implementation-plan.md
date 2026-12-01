@@ -59,24 +59,39 @@ crash.
 - Offline: an already-downloaded provider keeps working; a missing one
   refuses with the download offer rather than retrying silently.
 
-## Open decision
+## Environment gates
 
-The streaming worker is the one real fork in the road:
+Checked before the first model load, with a specific message instead of a
+retry loop. On Windows the Visual C++ 2015–2022 Redistributable must be 14.40
+or newer: older runtimes crash with a native access violation inside
+`std::mutex` during backend initialization, which upstream documents. On Linux
+and macOS the provider directory is checked for `libtranscribe` and its
+`transcribe.abihash`, and a mismatch against the pinned 0.5.2 refuses that
+runtime rather than loading it.
 
-1. **Use the npm binding.** `transcribe-cpp` exposes streaming directly
-   (`session.stream({ commitPolicy: "stable_prefix" })`, `feed()`,
-   `text.committed` / `tentative`, `finalize()`, `snapshot`, `reset`), which
-   matches the committed-delta semantics the patched component already
-   consumes. This retires `stream_helper.c`, the WebSocket bridge and the
-   `LD_LIBRARY_PATH` handling, and gets Linux, macOS and Windows for free.
-   Cost: rewrites the local bridge.
-2. **Keep the C helper.** Recompile `stream_helper.c` against 0.5.2 headers
-   and keep the WebSocket protocol. Preserves the known-good path, but keeps
-   a per-platform C build and the hardcoded loopback URL.
+## Process model
 
-Recommendation: option 1. The binding is upstream-supported, MIT, already
-ships the provider packages this plan wants, and removes the only compiled
-artifact we would otherwise have to build per platform.
+Decided 2026-12-01: the binding runs in its own supervised child process, and
+the model stays loaded there for the child's lifetime. Use `child_process.fork`
+(which also works under `ELECTRON_RUN_AS_NODE`, how the launcher starts
+`server.js`) or Electron's `utilityProcess` in the desktop shell.
+
+Isolation is the reason. A libuv worker thread shares the server's address
+space, so a native fault — a failed Metal/ROCm init, a driver bug — takes the
+whole server down with no chance to render an error, and `worker_threads`
+gives the same total loss. In a child process the same fault is an exit code or
+signal the supervisor can name ("dictation runtime crashed: SIGSEGV") and
+recover from without losing the chat or the graph store. Text already committed
+to the target stays; the respawn only reloads the model.
+
+The cost is a small IPC protocol (PCM in; committed and tentative deltas plus
+typed errors out) and one model load per child after a crash. In exchange the
+compiled C helper, the WebSocket bridge and the `LD_LIBRARY_PATH` /
+`DYLD_LIBRARY_PATH` handling all go away, and Linux, macOS and Windows share
+one code path. `transcribe-cpp` exposes streaming directly
+(`session.stream({ commitPolicy: "stable_prefix" })`, `feed()`,
+`text.committed` / `tentative`, `finalize()`, `snapshot`, `reset`), which is the
+same committed-delta semantics the patched component already consumes.
 
 ## Non-goals
 
@@ -90,5 +105,8 @@ existing dictation toggle needs.
 Focused tests with a fake release/npm endpoint: provider resolution per
 platform, digest mismatch rejection and cleanup, offline refusal, model
 validation rejecting a non-streaming GGUF, and streaming deltas reaching the
-target input in order. Exercise the real 0.5.2 provider on this machine with
-the existing Nemotron model, and report the observed result.
+target input in order. A supervisor test kills the child mid-stream and asserts
+the grounded error line, a clean respawn, and no duplicated committed text; a
+gate test covers an old Windows redistributable and an ABI-hash mismatch.
+Exercise the real 0.5.2 provider on this machine with the existing Nemotron
+model, and report the observed result.
