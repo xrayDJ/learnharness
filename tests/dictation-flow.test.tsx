@@ -72,7 +72,6 @@ async function fixture(language: "pl" | "en" = "pl", delayedRead?: Promise<Respo
 		WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string, init?: RequestInit) => {
-			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
 			if (url === "/api/settings") {
 				state.reads++;
 				if (state.nextRead) { const response = state.nextRead; state.nextRead = undefined; return response; }
@@ -142,25 +141,27 @@ test("side recording has a fixed destination, and main finish never waits for or
 	assert.equal(f.dictation.destinationId, "side:first");
 	await act(async () => { await finishDictation(); await f.dictation.finishFor("side:another"); });
 	assert.equal(f.dictation.phase, "recording");
-	assert.deepEqual(side, []);
+	// Live delivery: the committed final already landed in its fixed destination.
+	assert.deepEqual(side, ["Side words"]);
 	// A shortcut at another focused input stops the current run, not a second capture.
 	await act(async () => { f.dictation.toggleFor({ id: "side:another", append: (text) => { other.push(text); } }); });
 	assert.equal(f.dictation.phase, "stopping"); assert.equal(f.state.captures, 1);
 	await act(async () => { socket.final("final tail"); socket.end(); });
-	assert.deepEqual(side, ["Side words final tail"]); assert.deepEqual(other, []); assert.deepEqual(f.state.appends, []);
+	assert.deepEqual(side, ["Side words", "final tail"]); assert.deepEqual(other, []); assert.deepEqual(f.state.appends, []);
 });
 
-test("side finish waits for final speech and flushes once into its original saved draft", async () => {
+test("side finish waits for final speech and delivers each final once into its original saved draft", async () => {
 	const f = await fixture(); await f.mount(); const side: string[] = [];
 	await act(async () => { f.dictation.toggleFor({ id: "side:thread", append: (text) => { side.push(text); } }); });
 	const socket = Socket.all[0]!; await act(async () => { socket.open(); socket.final("Closing"); });
 	let finished = false; let done!: Promise<void>;
 	await act(async () => { done = f.dictation.finishFor("side:thread").then(() => { finished = true; }); });
-	assert.equal(finished, false); assert.deepEqual(side, []);
+	// Live delivery: the first committed final is already in the saved draft.
+	assert.equal(finished, false); assert.deepEqual(side, ["Closing"]);
 	await act(async () => { socket.final("words"); socket.end(); await done; });
-	assert.equal(finished, true); assert.deepEqual(side, ["Closing words"]);
+	assert.equal(finished, true); assert.deepEqual(side, ["Closing", "words"]);
 	await act(async () => { await f.dictation.finishFor("side:thread"); });
-	assert.deepEqual(side, ["Closing words"]);
+	assert.deepEqual(side, ["Closing", "words"]);
 });
 
 test("closing side recording during microphone setup cannot leave a late live capture", async () => {
@@ -184,7 +185,7 @@ test("main recording retains its starting question field when later focus/claims
 	assert.deepEqual(first, ["Main reasoning"]); assert.deepEqual(later, []); assert.deepEqual(f.state.appends, []);
 });
 
-test("waits for the saved language; reconnect preserves it and finals still flush exactly once", async () => {
+test("waits for the saved language; reconnect preserves it and each final is delivered exactly once", async () => {
 	const read = deferred<Response>();
 	const f = await fixture("pl", read.promise);
 	await f.mount();
@@ -197,21 +198,21 @@ test("waits for the saved language; reconnect preserves it and finals still flus
 	const first = Socket.all[0]!;
 	assert.equal(first.language, "pl");
 	await act(async () => { first.open(); first.final("Cześć"); });
-	assert.deepEqual(f.state.appends, []);
+	assert.deepEqual(f.state.appends, ["Cześć"], "the committed final lands as it arrives");
 	// A preference refresh during capture affects the next run only.
 	f.state.record.dictation = { language: "multi" };
 	await act(async () => { notifySettingsSaved("dictation"); });
 	await act(async () => { first.end(1006); });
 	const second = Socket.all[1]!;
 	assert.equal(second.language, "pl");
-	assert.deepEqual(second.protocols, ["bearer", "test-token"]);
+	assert.equal(second.protocols, undefined, "the loopback bridge takes no bearer subprotocol");
 	await act(async () => { second.open(); second.final("świecie"); });
 	await act(async () => { f.dictation.stop(); });
 	assert.equal(f.dictation.phase, "stopping");
 	assert.equal(f.state.active, true, "the settings row remains locked while stopping");
 	assert.equal(second.sent.at(-1), JSON.stringify({ type: "CloseStream" }));
 	await act(async () => { second.end(); });
-	assert.deepEqual(f.state.appends, ["Cześć świecie"]);
+	assert.deepEqual(f.state.appends, ["Cześć", "świecie"]);
 	assert.equal(f.dictation.phase, "idle");
 	assert.equal(f.state.active, false);
 	await act(async () => { f.dictation.toggle(); });
@@ -345,20 +346,20 @@ test("unmount during a pending language read prevents orphaned capture", async (
 	assert.equal(isDictationActive(), false);
 });
 
-test("unmount during recording stops resources and discards the departing page's buffered text", async () => {
+test("unmount during recording stops resources, keeps already-delivered text and ignores late events", async () => {
 	const f = await fixture();
 	await f.mount();
 	await act(async () => { f.dictation.toggle(); });
 	const socket = Socket.all[0]!;
-	await act(async () => { socket.open(); socket.final("do not append into another page"); });
+	await act(async () => { socket.open(); socket.final("already delivered here"); });
 	await f.unmount();
 	assert.equal(f.state.stops, 1);
 	assert.equal(socket.readyState, 3);
 	assert.equal(isDictationActive(), false);
-	assert.deepEqual(f.state.appends, []);
+	assert.deepEqual(f.state.appends, ["already delivered here"], "text delivered before unmount is not taken back");
 	await act(async () => { socket.final("late event"); socket.end(1006); });
 	assert.equal(Socket.all.length, 1);
-	assert.deepEqual(f.state.appends, []);
+	assert.deepEqual(f.state.appends, ["already delivered here"], "a departing page's late finals never land");
 });
 
 test("microphone permission resolving after unmount immediately stops the late stream", async () => {
