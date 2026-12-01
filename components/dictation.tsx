@@ -493,9 +493,11 @@ export function useDictation({ append, destination = "primary", disabled = false
 					// trim the bridge's leading space first. flush() at teardown
 					// stays as an empty-buffer no-op; cancel keeps spoken text.
 					if (msg.is_final && text?.trim()) {
-						const applied = (destinationRef.current?.append ?? appendRef.current)(text.trim());
-						if (applied && typeof (applied as PromiseLike<unknown>).then === "function") {
-							void Promise.resolve(applied).catch(() => {});
+						// append is declared void, but a destination may hand back
+						// a promise; a rejection is not the socket's problem here.
+						const applied: unknown = (destinationRef.current?.append ?? appendRef.current)(text.trim());
+						if (typeof applied === "object" && applied !== null && "then" in applied) {
+							void Promise.resolve(applied as PromiseLike<unknown>).catch(() => {});
 						}
 					}
 				}
