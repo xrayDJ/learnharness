@@ -151,13 +151,8 @@ function registerController(id: symbol, controller: { primary: boolean; toggle: 
  *  dev-speak, so the error becomes the short client-authored line
  *  (zero-keys wave, owner 2026-09-25). */
 async function mintFreshToken(): Promise<string> {
-	const res = await fetch("/api/stt/token");
-	const data = (await res.json()) as { token?: string; message?: string };
-	if (!res.ok || !data.token) {
-		if (res.status === 503) throw new Error(DICTATION_KEYLESS);
-		throw new Error(data.message ?? `token route ${res.status}`);
-	}
-	return data.token;
+	// Local STT bridge (Nemotron 3.5): loopback only, no cloud token.
+	return "local";
 }
 
 /** Warm-token cache (mitigation D, owner 2026-09-27): the click path takes
@@ -493,10 +488,16 @@ export function useDictation({ append, destination = "primary", disabled = false
 				}
 				if (msg.type === "Results") {
 					const text: string | undefined = msg.channel?.alternatives?.[0]?.transcript;
-					// Only finals stream (interim_results=false). DEFERRED (owner
-					// round 2): they buffer here and reach the input once, at
-					// teardown — the meter is the only live feedback.
-					if (msg.is_final && text) bufferRef.current.push(text);
+					// LIVE (local STT): each committed delta lands in the target
+					// immediately. The target's append applies joinDictation, so
+					// trim the bridge's leading space first. flush() at teardown
+					// stays as an empty-buffer no-op; cancel keeps spoken text.
+					if (msg.is_final && text?.trim()) {
+						const applied = (destinationRef.current?.append ?? appendRef.current)(text.trim());
+						if (applied && typeof (applied as PromiseLike<unknown>).then === "function") {
+							void Promise.resolve(applied).catch(() => {});
+						}
+					}
 				}
 			});
 			ws.addEventListener("close", (ev) => {
