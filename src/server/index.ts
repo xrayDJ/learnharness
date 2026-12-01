@@ -58,6 +58,9 @@ export * from "./model-catalog.ts";
 export { refreshModelCatalog } from "./remote-model-catalog.ts";
 export { subscriptionControlsResponse, subscriptionBrowserResponse } from "./web-subscription-http.ts";
 export { sessionCost } from "./pricing.ts";
+// Local dictation runtime: the supervised STT child behind
+// GET /api/dictation/status (src/server/stt/supervisor.ts).
+export { startSttSupervisor, stopSttSupervisor, dictationStatus, type DictationStatus } from "./stt/supervisor.ts";
 export { initializePlugins, getPluginHost, getPluginAgentContributions, getPluginQuestionTypeResolver, pluginTransport } from "./plugins.ts";
 export { createPluginDocumentRoute } from "./plugin-transport.ts";
 export { pluginProblemAvailabilityOf, type ProblemTypeResolver } from "./plugin-problems.ts";

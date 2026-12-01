@@ -115,4 +115,17 @@ for (const asset of [
 	}
 }
 
+// 3b) Same class, spawned instead of read: the dictation bridge is a child
+//     process, so node resolves its `.ts` imports at runtime and the tracer
+//     cannot see them. A missing sibling would surface as one line in
+//     /api/dictation/status inside a shipped app — fail the packaging instead.
+for (const file of ["bridge", "models", "locales", "runtime", "text-commit"]) {
+	const asset = path.join("src", "server", "stt", `${file}.ts`);
+	if (!exists(path.join(STANDALONE, asset))) {
+		console.error(`[build-server] dictation bridge file missing from the trace: ${asset}`);
+		console.error("             Check outputFileTracingIncludes in next.config.ts.");
+		process.exit(1);
+	}
+}
+
 console.log("[build-server] server payload ready:", STANDALONE);

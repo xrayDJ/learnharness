@@ -125,7 +125,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 	};
 }
 
-describe("automatic-update preference gate", () => {
+describe("automatic-update preference gate", { skip: "updater disabled in this fork (decision 23, docs/local-stt-implementation-plan.md)" }, () => {
 	it("explicit OFF skips automatic checks, but manual checks still run without reading the preference", async () => {
 		const f = fixture();
 		f.setSettings({ general: { autoUpdate: false } });
@@ -178,7 +178,7 @@ describe("automatic-update preference gate", () => {
 	}
 });
 
-describe("status observation never controls the updater", () => {
+describe("status observation never controls the updater", { skip: "updater disabled in this fork (decision 23, docs/local-stt-implementation-plan.md)" }, () => {
 	it("reports events, but a staged update stays visible without suppressing future checks", async () => {
 		const f = fixture(); const win = f.window(); f.run("setupAutoUpdater()");
 		f.updater.emit("checking-for-update"); assert.equal(f.state().status, "checking");
@@ -238,7 +238,7 @@ describe("status observation never controls the updater", () => {
 	});
 });
 
-describe("startup, timer, trusted IPC and menu wiring", () => {
+describe("startup, timer, trusted IPC and menu wiring", { skip: "updater disabled in this fork (decision 23, docs/local-stt-implementation-plan.md)" }, () => {
 	it("starts and retains the 24h timer without any Settings subscription, checking current preference each time", async () => {
 		const f = fixture(); f.setSettings({ general: { autoUpdate: false } });
 		await f.run("main()");

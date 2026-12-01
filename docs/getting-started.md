@@ -1,6 +1,8 @@
 # Getting started
 
-Download LearnHarness from [learnharness.ai](https://learnharness.ai) or [GitHub Releases](https://github.com/amosblomqvist/learnharness/releases). For running from source, see [Development](development.md).
+This fork is installed from its own checkout, not from upstream's downloads: clone it, run `scripts/local.sh setup`, then open LearnHarness from your app menu. Setup builds the desktop app from the checkout and installs it, replacing any installed LearnHarness. On Debian-family Linux that is a `.deb` (it asks for your password); on other Linux distros it is an AppImage in `~/.local/bin` with a menu entry; on macOS it is an unsigned build in `/Applications`. You need Node.js 24 or newer and npm. Your data stays in the app's usual folder (`~/.config/LearnHarness` on Linux, `~/Library/Application Support/LearnHarness` on macOS).
+
+**The installed app never updates itself.** The original project's builds update from its own releases, and that would replace this fork, dictation included. To get a newer version, pull this repository (or merge upstream into it, a deliberate `git fetch upstream && git merge upstream/main`), then run `scripts/local.sh setup` again. For working on the code itself, see [Development](development.md).
 
 ## Connect models
 
@@ -27,7 +29,7 @@ Sessions are saved locally, including earlier messages when context is compacted
 
 ## Dictation
 
-1. Run the local speech bridge. This fork's dictation speaks only to `ws://127.0.0.1:8765`; there is no cloud transport and no key to add. The runtime and model behind that bridge are described in [the implementation plan](local-dictation-implementation-plan.md), and a checkout without a running bridge has no dictation.
+1. Run `scripts/local.sh setup` (see the top of this page). Besides building and installing the app, it installs the transcribe-cpp speech runtime for your machine into the app's `runtimes` folder, and asks for a streaming speech model. Models are never downloaded: give the path to a GGUF and setup links it into the app's `models` folder, or put one there yourself. The app then starts the speech bridge on `ws://127.0.0.1:8765` by itself whenever it runs. There is no cloud transport and no key to add. `GET /api/dictation/status` on the app's server says whether dictation is available and, if not, why. `scripts/local.sh run` opens the app and `scripts/local.sh stop` quits it, the same as the menu. Advanced: a self-built transcribe.cpp runtime works only when the app is launched from a shell with `LH_STT_RUNTIME_DIR` exported. The runtime design is in [the implementation plan](local-stt-implementation-plan.md).
 2. Choose the language in **Settings → Providers → Dictation**. **Multilingual** supports automatic recognition and mixed-language speech.
 3. Use the microphone or **Mod+D** to start and stop. Recognized text lands in the focused field as you speak; review it before sending.
 
@@ -69,4 +71,4 @@ API-key files sit beside `data`, not inside it. They are plaintext with restrict
 
 Click the context/cost row beneath the composer for Session stats. Dollar figures estimate known API costs; subscription, CLI, and custom-endpoint usage are not treated as free. See [context, caching, and costs](compaction-accounting.md) for the details.
 
-Packaged apps support updates under **Settings → General**. Development builds do not run the updater. Report problems through [GitHub Issues](https://github.com/amosblomqvist/learnharness/issues), with reproduction steps and the app/OS version rather than private learning records or keys.
+This fork's app does not update itself (see the top of this page); the update setting under **Settings → General** has no effect. Pull and rerun `scripts/local.sh setup` instead. Report problems through [GitHub Issues](https://github.com/amosblomqvist/learnharness/issues), with reproduction steps and the app/OS version rather than private learning records or keys.

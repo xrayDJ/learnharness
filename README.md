@@ -55,7 +55,7 @@ Choose your models, then start a session with what you want to understand. You c
 
 See [Getting started](docs/getting-started.md) for model setup, dictation, files, and notes imports, and [context, caching, and costs](docs/compaction-accounting.md) for advanced cache preferences.
 
-All three platforms support in-app updates.
+This fork's app does not update itself: pull and rerun `scripts/local.sh setup` (see [Getting started](docs/getting-started.md)).
 
 ## Your keys, your data
 

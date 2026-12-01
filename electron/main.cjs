@@ -189,16 +189,28 @@ function freePort() {
  *  effect on the next model call — no restart. Real environment variables
  *  still win over the file inside the child (its documented rule). */
 
+// Fork fix (2026-12-01): a broken stdout pipe does not throw at the write. It
+// arrives later as an 'error' event on the stream, which, unhandled, became an
+// uncaughtException whose handler logged it, writing to stdout again, forever
+// (5.9 GB of main.log in two minutes). After the first failure, stdout is
+// done; main.log keeps every line.
+let stdoutBroken = false;
+process.stdout?.on?.("error", () => {
+	stdoutBroken = true;
+});
+
 function log(line) {
 	const stamp = new Date().toISOString();
 	// The stdout write is guarded (EPIPE hardening, 2026-10-10): a packaged
 	// app launched with a consumer-owned pipe (a launcher that exits, a
 	// piped run) must not die on its next log line when the pipe breaks.
 	// The file below stays the durable channel.
-	try {
-		console.log(`[lh ${stamp}] ${line}`);
-	} catch {
-		/* stdout gone — userData/logs/main.log still carries it */
+	if (!stdoutBroken) {
+		try {
+			console.log(`[lh ${stamp}] ${line}`);
+		} catch {
+			stdoutBroken = true; /* stdout gone — userData/logs/main.log still carries it */
+		}
 	}
 	// Belt and braces: also append to userData/logs so a misbehaving child
 	// can be diagnosed after the window is gone. Best effort only.
@@ -537,6 +549,9 @@ function installUpdateNow() {
 }
 
 function setupAutoUpdater() {
+	// Fork (decision 23, docs/local-stt-implementation-plan.md): the feed is the
+	// original author's releases, which would replace this build with upstream's.
+	log("auto-update: disabled in this fork — pull and rerun scripts/local.sh setup"); reportUpdateStatus("disabled"); return;
 	if (!app.isPackaged) {
 		log("auto-update: dev build — updater disabled");
 		reportUpdateStatus("disabled");

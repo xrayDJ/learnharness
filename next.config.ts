@@ -90,6 +90,14 @@ const nextConfig: NextConfig = {
 			"src/agent/prompts/side-chat/*.md",
 			"src/agent/image-processing/*.mjs",
 			"src/agent/image-processing/LICENSE",
+			// Local dictation (2026-12-01): the STT bridge is a SPAWNED child, so
+			// node resolves its imports at runtime and the tracer sees nothing —
+			// the path is built from `PATHS.root`, which is the standalone root
+			// once packaged. `bridge.ts` imports four siblings with `.ts`
+			// specifiers (type stripping, not a bundler), so all five must sit
+			// under the standalone root, where `bridgeEntry()` looks for them.
+			// The glob also re-copies `supervisor.ts`; it is already traced.
+			"src/server/stt/*.ts",
 			"node_modules/@silvia-odwyer/photon-node/**/*",
 			// Wave E stage 2: resvg rasterizes visual-maker SVGs natively; same
 			// per-platform-binary story as the canvas above (one per build).

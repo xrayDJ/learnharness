@@ -12,10 +12,14 @@ tag `v0.7.0` (`0292b85b`) so upstream changes merge with `git fetch upstream && 
 
 | Ref | Commit | Contents |
 |---|---|---|
-| local `main` | `9bcb2c3c` | two merges of `local-dictation`; everything below |
-| `origin/main` | `2112f61f` | upstream HEAD, untouched on purpose |
-| `origin/local-dictation` | `8e97a06b` | the dictation work |
+| local `main` | `1f29cab6` | two merges of `local-dictation`, then this handoff doc on top of `9bcb2c3c` |
+| `origin/main` | `2112f61f` | fork main, untouched on purpose; `upstream/main` has since moved on to `95bb9171` (one commit ahead) |
+| `origin/local-dictation` | `8e97a06b` | the dictation work; local `local-dictation` (`9906029b`) adds this doc |
 | `origin/mistral-ocr` | `18885d82` | the OCR work alone |
+
+Merging upstream is therefore a deliberate step, not a fast-forward:
+`git fetch upstream && git merge upstream/main` on `main` (which is 0 behind
+`origin/main` and carries the dictation work on top of the `v0.7.0` fork point).
 
 Commits of interest: `183076e3` Mistral OCR; `18885d82` loopback dictation;
 `265323b7` + `ba813295` plan and process-model docs; `09dcf69d` build fix;
@@ -26,7 +30,6 @@ Commits of interest: `183076e3` Mistral OCR; `18885d82` loopback dictation;
 - `npm test`: **5562 pass, 0 fail** (exit 0) on `main`'s tree.
 - `npx tsc --noEmit`: clean. `npm run build`: exit 0.
 - OCR suites 49/49; dictation suites 84/84.
-- Live right now: fork build serving `127.0.0.1:3100`, hand-built bridge on `127.0.0.1:8765`.
 - `next-env.d.ts` is dirty from the build. Never commit it.
 
 ## The two objectives
@@ -48,8 +51,8 @@ using the npm platform provider for the host (Linux x64 → `@transcribe-cpp/lin
 which carries both CPU and Vulkan), with an override so the user can point at a
 custom runtime (their own 0.5.2 HIP/ROCm build, or the existing 0.4.0 install).
 
-Findings from the probe (installed, not yet exercised against a model):
-`/tmp/tcprobe` holds `transcribe-cpp@0.5.2`; npm selected
+Findings from the install probe (see "Probe result" below for the run against
+models): `/tmp/tcprobe` holds `transcribe-cpp@0.5.2`; npm selected
 `@transcribe-cpp/linux-x64-cpu-vulkan` automatically (21 MB tarball, 64 MB on disk).
 No CUDA provider exists on npm — CUDA is only the 245 MB Linux / 248 MB Windows
 release tarballs, verified per asset with the `sha256` `digest` the GitHub API
@@ -107,7 +110,7 @@ Runtime layout rule: backend modules must sit next to `libtranscribe`
 - The headless browser helper needs `ELECTRON_RUN_AS_NODE=1 /opt/LearnHarness/learnharness server.js`;
   plain `node server.js` makes every figure fail with "No render engine available".
 - `learnharness-local` (`~/.local/bin`) still launches `~/learnharness-local`, i.e.
-  the pre-fork build. The fork is currently started by hand.
+  the pre-fork build, not the fork.
 - Logs: `/tmp/lh-local-stt.log` (bridge), `/tmp/lh-local-app.log` (launcher's server).
 
 ## Commands
@@ -128,10 +131,42 @@ NODE_ENV=test npx tsx --test tests/plugin-dictation.test.tsx
 ~/learnharness-local-stt/start-services.sh --stop && learnharness-local
 ```
 
-## Suggested first move
+## Probe result (0.5.2 on the Vulkan provider, run 2026-12-01)
 
-Load the existing Nemotron GGUF through the 0.5.2 Vulkan provider in
-`/tmp/tcprobe` and stream one second of synthetic silence: this proves 0.5.2
-accepts a model converted for 0.4.0 before any repo code depends on it. If it
-does not, the fork needs either a re-converted model or a compatibility fallback,
-and that decision belongs to the user.
+The 0.5.2 provider loads and runs every local model. **Models are not coupled to
+a binding version:** the GGUFs are plain upstream Hugging Face files, so there is
+no "converted for 0.4.0" variant and no re-conversion or compatibility fallback
+to decide. What the probe actually confirmed:
+
+| Model | arch | variant | streaming |
+|---|---|---|---|
+| canary-1b-v2-Q4_K_M | canary | canary-1b-v2 | no |
+| nemotron-3.5-asr-streaming-0.6b-Q8_0 | parakeet | nemotron-3.5-asr-streaming-0.6b | yes |
+| parakeet-tdt-0.6b-v3-Q8_0 | parakeet | tdt-0.6b-v3 | no |
+| parakeet-tdt-1.1b-Q4_K_M, -Q8_0 | parakeet | tdt-1.1b | no |
+
+- Backends: `initialize()` 28 ms → `Vulkan0` (`RADV GFX1151`, `deviceType: igpu`,
+  `uma: 1`) plus `CPU`; `backendAvailableAsync` true for `"vulkan"` and `"cpu"`.
+- Load: ~160 ms, memory-mapped, 716 MiB of weights resident in Vulkan device
+  memory. The CPU backend loads the same file in ~180–200 ms as a fallback.
+- Streaming: `session.stream({ commitPolicy: "stable_prefix" })` on the nemotron
+  model, 16 kHz f32 fed in 100 ms chunks, transcribed synthesized speech
+  correctly apart from one expected substitution ("runs" → "Ryon's") —
+  `committed` grew over 5 commits, `finalize()` 34 ms, `state: "finished"`,
+  `lastStatus: null`. Feeds return in 0–1 ms because encode runs per completed
+  window — over 6.3 s of audio, `melMs` 20 + `encodeMs` 141, with
+  `audioCommittedMs` trailing `inputReceivedMs` by at most 930 ms.
+- **No words, segments or language on the stream snapshot** (`words: 0`,
+  `segments: 0`, `language: ""`) even though the model advertises
+  `maxTimestampKind: "token"` and 32 languages. The dictation UI can only build
+  on `stream.text.committed` / `.tentative`.
+- **`silero-vad-v6.2-F32.gguf` is rejected**: `general.architecture` is
+  `silero_vad`, and `TranscribeModel.load` throws `UnsupportedRole` (status 20)
+  while reading capabilities. A "scan `models/*.gguf` and validate capability"
+  step must tolerate that file rather than fail on it; dictation needs no VAD.
+
+Probe scripts and output live in `/tmp/tcprobe` (`probe.mjs` … `probe4.mjs`,
+`out.json`); the repo was not involved. The `0.4.0` pinning decision above still
+stands for *code* — `stream_helper.c` links `libtranscribe.so.0.4` (header hash
+`98540564cd329b85`, versus 0.5.2's `d550d6960224e260`) — but it does not apply to
+model files.
