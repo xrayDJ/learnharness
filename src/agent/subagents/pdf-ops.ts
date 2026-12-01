@@ -113,7 +113,7 @@ function itemsToText(items: unknown[]): string {
 }
 
 /** Math-flavored char fraction — the skill's heuristic, verbatim ranges. */
-function mathDensity(text: string): number {
+export function mathDensity(text: string): number {
 	let mathChars = 0;
 	for (const c of text) {
 		const code = c.codePointAt(0)!;
@@ -246,6 +246,28 @@ export async function convertPdf(data: Uint8Array, maxPages: number, options?: {
 	return defaultPdfConverter(data, maxPages, options);
 }
 
+/** Page count of caller-owned bytes, without extracting text: the OCR runner
+ *  needs it before any request (page cap, bisection of a failed selection).
+ *  Cancellation is cooperative exactly like convertPdf's. */
+export async function pdfPageCount(data: Uint8Array, signal?: AbortSignal): Promise<number> {
+	// pdfjs may take ownership of the buffer (transfer/detach) — and the
+	// caller's bytes outlive this probe (they still have to be OCR'd or
+	// converted), so the count is read from a copy.
+	const opened = await openPdfBytes(new Uint8Array(data), signal);
+	let count: number | undefined;
+	try {
+		count = opened.doc.numPages;
+	} finally {
+		try {
+			await opened.task.destroy();
+		} catch (error) {
+			if (!signal?.aborted) throw error;
+		}
+	}
+	signal?.throwIfAborted();
+	return count!;
+}
+
 /** A page's Markdown, or "" for a page with no text (the agent renders those). */
 function pageMarkdown(page: PdfPage): string {
 	return page.kind === "text" ? page.markdown : "";
@@ -270,13 +292,15 @@ export interface PdfSearchHit {
 /** pdf_search: keyword/regex across all pages with context lines.
  *  pageTexts rides along so the agent can extract a hit's full page without
  *  a second pass (the skill pipelines `search → extract` the same way). */
-export async function pdfSearch(
-	filePath: string,
+/** The search rule over extracted page text — shared by pdfSearch (the pdfjs
+ *  layer) and the reader's OCR layer, so a hit means the same thing on either
+ *  text source. */
+export function findInPages(
+	pageTexts: Map<number, string>,
 	query: string,
 	opts?: { contextLines?: number; literal?: boolean },
-): Promise<{ hits: PdfSearchHit[]; pageTexts: Map<number, string> }> {
+): PdfSearchHit[] {
 	const contextLines = opts?.contextLines ?? 3;
-	const { doc } = await openDocument(filePath);
 	let pattern: RegExp;
 	if (opts?.literal) {
 		pattern = new RegExp(escapeRegex(query), "i");
@@ -288,11 +312,7 @@ export async function pdfSearch(
 		}
 	}
 	const hits: PdfSearchHit[] = [];
-	const pageTexts = new Map<number, string>();
-	for (const page of await documentToMarkdown(doc)) {
-		const i = page.number;
-		const text = pageMarkdown(page);
-		pageTexts.set(i, text);
+	for (const [i, text] of pageTexts) {
 		const lines = text.split("\n");
 		for (let ln = 0; ln < lines.length; ln++) {
 			if (!pattern.test(lines[ln]!)) continue;
@@ -305,7 +325,21 @@ export async function pdfSearch(
 			hits.push({ page: i, line: ln + 1, context });
 		}
 	}
-	return { hits, pageTexts };
+	return hits;
+}
+
+/** pdf_search: keyword/regex across all pages with context lines.
+ *  pageTexts rides along so the agent can extract a hit's full page without
+ *  a second pass (the skill pipelines `search → extract` the same way). */
+export async function pdfSearch(
+	filePath: string,
+	query: string,
+	opts?: { contextLines?: number; literal?: boolean },
+): Promise<{ hits: PdfSearchHit[]; pageTexts: Map<number, string> }> {
+	const { doc } = await openDocument(filePath);
+	const pageTexts = new Map<number, string>();
+	for (const page of await documentToMarkdown(doc)) pageTexts.set(page.number, pageMarkdown(page));
+	return { hits: findInPages(pageTexts, query, opts), pageTexts };
 }
 
 function escapeRegex(s: string): string {
