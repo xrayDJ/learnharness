@@ -1,8 +1,11 @@
 # Implementation plan: frictionless install + swappable local STT runtime
 
-Status: **draft for approval.** Nothing here is implemented yet. Decisions taken
-with the owner on 2026-12-01 are recorded below; anything still open is marked
-`OPEN`. Design authority stays with `docs/local-dictation-implementation-plan.md`
+Status: **phases A–E2 implemented and on `main` (2026-12-01).** The fork's app is
+built and installed by `scripts/local.sh setup` and runs dictation on this machine
+(Linux x64, Vulkan). Still open: phase F's check that a spoken sentence lands in the
+composer of the installed app, macOS and the AppImage path (untested), and decision
+7 (`OPEN`). Decisions taken with the owner on 2026-12-01 are recorded below.
+Design authority stays with `docs/local-dictation-implementation-plan.md`
 (opt-in downloads, loopback-only, supervised worker, 0.5.2 pin); state and traps
 live in `docs/handoff-local-runtime.md`.
 
@@ -355,6 +358,7 @@ deterministically (sorted), and skip — never fail on — files like
 | C | `stt/supervisor.ts`, `instrumentation.ts` hook, `/api/dictation/status` | crash/spawn/status tests green; app starts with no provider without failing |
 | D | Packaging: trace includes, `ELECTRON_RUN_AS_NODE` child spawn | `npm run build` + `scripts/smoke-server.mjs`, bridge reachable from the standalone server |
 | E | `scripts/local.sh` (guided `setup`, `run`, `stop`) + `docs/getting-started.md` | fresh clone → two commands → dictation works |
+| E2 | `setup` builds and installs the fork's own app; self-update off (decisions 22–28) | clone → `setup` → open LearnHarness → dictation works |
 | F | Live end-to-end: provider install, model drop, one spoken sentence | transcript lands in the composer |
 
 A and E are independent of the rest; B depends on A, C on B, D on C, F on all.
@@ -466,7 +470,7 @@ A and E are independent of the rest; B depends on A, C on B, D on C, F on all.
     The stub binding gained an offline model and a VAD refusal, keyed by file name.
   - Not covered: macOS (no Mac here), and speaking into the composer from the
     `run` window (phase F).
-- **Phase E2 — implemented (2026-12-01), install pending the owner's run.**
+- **Phase E2 — done (2026-12-01).**
   `scripts/local.sh` rewritten per the E2 plan. `setup` now builds the app with
   electron-builder for this host and installs it, `run` opens it, `stop` quits it.
   `.local.env`, the PID file and the custom runtime choice are gone, and the model
@@ -480,9 +484,27 @@ A and E are independent of the rest; B depends on A, C on B, D on C, F on all.
     installing to `/opt/LearnHarness`). Its server payload carries all six stt
     files and no `data/`, and its packaged `main.cjs` has the updater off.
     tsc is clean; 104 tests across stt, local, updater, tracing and payload pass.
-  - Not yet verified: the `sudo apt install` step and a first launch of the
-    installed fork with dictation (needs the owner's password). macOS and the
-    AppImage path remain untested.
+  - Installed by the owner with `scripts/local.sh setup`: `/opt/LearnHarness` is
+    now the fork's build. On launch its log shows `auto-update: disabled in this
+    fork` and `[stt] dictation runtime ready on port 8765 (Vulkan0)`, with the
+    model found through the link setup made. The bridge runs as a child of the
+    installed app, and one en-US dictation session is logged. The packaged server
+    answers API calls only from its own window, so `/api/dictation/status` returns
+    403 to curl by design; the app's log is the place to look.
+  - Seen in that log: four `refused language af` lines before the en-US session,
+    which is decision 9 working (the language picker briefly sat on Afrikaans).
+  - Still untested: macOS and the AppImage path.
+- **Log loop fixed (2026-12-01).** The app's `main.log` had grown to 5.9 GB in two
+  minutes (13:28–13:30, before this work started). A broken stdout pipe reports
+  asynchronously, as an `error` event on the stream. Unhandled, it became an
+  uncaughtException, whose handler logged it to stdout again, forever. `main.cjs`
+  now stops writing to stdout after the first failure and keeps every line in
+  `main.log`. `tests/fork-epipe-log.test.ts` runs the real `main.cjs` with a stdout
+  that fails like a closed pipe: it passes with the fix and hangs in the old loop
+  without it. The log was emptied with the owner's OK. The app installed before
+  this fix gets it on the next `setup` run.
+- **Committed** as `cf3723da` on `main` (2026-12-01), everything except
+  `next-env.d.ts`.
 - **Phase F — first pass, owner-driven (2026-12-01).** Dictation through
   `next dev` on `Vulkan0` (RADV GFX1151) transcribed **Italian and English**
   correctly and felt fast; the owner confirmed it works. This is the
