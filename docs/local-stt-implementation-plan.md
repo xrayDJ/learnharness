@@ -6,8 +6,8 @@ built and installed by `scripts/local.sh setup` and runs dictation on this machi
 composer of the installed app, macOS and the AppImage path (untested), and decision
 7 (`OPEN`). Decisions taken with the owner on 2026-12-01 are recorded below.
 Design authority stays with `docs/local-dictation-implementation-plan.md`
-(opt-in downloads, loopback-only, supervised worker, 0.5.2 pin); state and traps
-live in `docs/handoff-local-runtime.md`.
+(opt-in downloads, loopback-only, supervised worker, 0.5.2 pin). The facts still
+worth keeping from the retired handoff doc are under "Kept from the handoff" below.
 
 ## Decisions
 
@@ -183,8 +183,9 @@ and `stop` with a missing, stale or live PID file (on throwaway processes).
 Interactive `setup` is verified by hand, as decision 8 allows.
 
 **Out of scope**: `~/.local/bin/learnharness-local` and `~/learnharness-local-stt/`
-stay as they are, since they live outside the repo. Retiring them is the owner's
-call once phase F passes.
+live outside the repo. Retiring them was left to the owner, who had them deleted on
+2026-12-01, together with the pre-fork copy `~/learnharness-local/`, once the
+installed fork app replaced them.
 
 ### Phase E2 — build and install the app itself (approved by the owner, 2026-12-01)
 
@@ -550,6 +551,24 @@ LH_STT_RUNTIME_DIR=~/.config/LearnHarness/runtimes/transcribe/0.5.2 \
   node src/server/stt/bridge.mjs
 # crash isolation: kill -SEGV the child, server stays up, status reports it
 ```
+
+## Kept from the handoff (retired 2026-12-01)
+
+- **Models are not tied to a binding version.** The 0.5.2 Vulkan provider loads
+  every local GGUF. Only `nemotron-3.5-asr-streaming-0.6b` streams; canary-1b-v2
+  and the parakeet-tdt models are offline-only, and `silero-vad` is refused with
+  `UnsupportedRole`. A load takes ~160 ms on Vulkan (~180–200 ms on CPU).
+- The stream snapshot carries **no words, segments or language**, only
+  `text.committed` and `text.tentative`, despite the model advertising token
+  timestamps.
+- No CUDA provider exists on npm, only the ~245 MB release tarballs (sha256 in the
+  GitHub API's `digest`). macOS arm64 gets a 2 MB Metal provider.
+- transcribe.cpp and its providers are MIT; keep their notices. The fork is
+  AGPL-3.0-only.
+- Build traps: run `npm run plugins:setup` before `npm run build`; never leave an
+  `npm install --no-save` in place (it once upgraded `streamdown` and broke three
+  tests), so restore with `npm ci`; only one server may own a data dir at a time.
+- Upstream changes come in deliberately: `git fetch upstream && git merge upstream/main`.
 
 ## Non-goals for this iteration
 
