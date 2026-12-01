@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs/promises";
 import type { AssistantMessage, Message, ToolResultMessage, Usage, Tool } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { processImage, type ProcessImageResult } from "../image-processing/index.ts";
@@ -10,7 +11,8 @@ import { backgroundCaptureStream, createBackgroundCapture, type BackgroundCaptur
 import { createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
-import { pdfExtract, pdfInfo, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
+import { findInPages, mathDensity, parsePageSpec, pdfExtract, pdfInfo, pdfPageCount, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
+import { getMistralOcr, mistralOcrEnabled, type OcrDocumentText } from "./mistral-ocr.ts";
 
 /**
  * The pdf-reader sub-agent (sources v0, 2026-09): reads a learner-provided
@@ -48,6 +50,10 @@ Reading doctrine — always in this order:
    page and read it visually before drawing conclusions from it.
 4. Render DPI guidance: 100 for text-dominant pages, 150 the default, 200 for dense small
    print (math details, fine diagrams).
+
+Text source: when pdf_info reports Mistral OCR, every page's text is already OCR of the whole
+document (equations and tables included). pdf_render remains the way to LOOK at figures and
+layout — never re-derive visual content from OCR text alone.
 
 Tool outputs may be error strings (file unreadable, invalid regex, no hits). Adapt: narrow the
 page spec, change the query, lower DPI. If the document genuinely cannot answer the question,
@@ -124,23 +130,50 @@ export function createPdfTools(_pdfPath: string): Record<string, Tool> {
 	};
 }
 
-/** pdf_info's body (the loop's dispatch target): the triage readout. */
-async function pdfInfoText(pdfPath: string): Promise<string> {
+/** The reader's text layer: OCR page text when Mistral OCR ran this job,
+ *  null when pdfjs is the source. */
+interface PdfTextLayer {
+	pages: Map<number, string>;
+	pageCount: number;
+	model: string;
+}
+
+/** pdf_info's body (the loop's dispatch target): the triage readout. Triage
+ *  signals are pdfjs's (image counts, page geometry); the text lengths and
+ *  math density follow the OCR layer when it is the text source. */
+async function pdfInfoText(pdfPath: string, ocr: PdfTextLayer | null): Promise<string> {
 	const info = await pdfInfo(pdfPath);
+	const pages = ocr
+		? info.pages.map((page) => {
+			const text = ocr.pages.get(page.page) ?? "";
+			return { ...page, text_length: text.length, math_density: Math.round(mathDensity(text) * 10000) / 10000 };
+		})
+		: info.pages;
+	const mean = Math.round(pages.reduce((total, page) => total + page.text_length, 0) / Math.max(pages.length, 1));
 	const lines = [
 		`File: ${info.path}`,
-		`Pages: ${info.page_count} (mean text length/page: ${info.mean_text_length})`,
-		...info.pages.map(
+		`Pages: ${info.page_count} (mean text length/page: ${mean})`,
+		...pages.map(
 			(p) =>
 				`p${p.page}: len=${p.text_length} img=${p.image_count} math=${p.math_density.toFixed(2)}`,
 		),
 	];
+	if (ocr) {
+		lines.push(`Text source: Mistral OCR (${ocr.model}) — page text is OCR of the whole document; pdf_render still shows figures and layout.`);
+	}
 	return lines.join("\n");
 }
 
 /** pdf_extract's body: capped text extraction with the narrow-the-spec notice. */
-async function pdfExtractText(pdfPath: string, pages: string): Promise<string> {
-	const text = await pdfExtract(pdfPath, pages);
+async function pdfExtractText(pdfPath: string, pages: string, ocr: PdfTextLayer | null): Promise<string> {
+	let text: string;
+	if (ocr) {
+		const numbers = parsePageSpec(pages, ocr.pageCount);
+		if (numbers.length === 0) return "No pages selected — page spec matched nothing.";
+		text = numbers.map((number) => `--- Page ${number} ---\n${ocr.pages.get(number) ?? ""}`).join("\n");
+	} else {
+		text = await pdfExtract(pdfPath, pages);
+	}
 	if (text.length > EXTRACT_CAP) {
 		return `${text.slice(0, EXTRACT_CAP)}\n\n[Output truncated at ${EXTRACT_CAP} chars — narrow the page spec and extract in smaller batches.]`;
 	}
@@ -204,6 +237,32 @@ export async function runPdfReaderAgent(
 		"Read the document per your doctrine, then produce your final brief in the required format.",
 	].join("\n");
 
+	// Text layer (owner decision, 2026-11-27): with a Mistral key the whole
+	// document is OCR'd ONCE per job and every text tool reads that text.
+	// pdfjs stays the fallback for a rejected key, an unreadable document or a
+	// network failure — a blip degrades to the pre-OCR behavior instead of
+	// killing the read. pdf_render keeps the vision path untouched.
+	let ocr: PdfTextLayer | null = null;
+	if (mistralOcrEnabled()) {
+		try {
+			opts.onActivity?.("ocr: reading the whole document (Mistral)");
+			// pdfjs refuses a Node Buffer: hand it a plain Uint8Array.
+			const bytes = new Uint8Array(await fs.readFile(pdfPath));
+			const pageCount = await pdfPageCount(bytes, opts.abortSignal);
+			const result: OcrDocumentText = await getMistralOcr().ocrPdf(bytes, { pageCount, signal: opts.abortSignal });
+			ocr = {
+				pages: new Map(result.pages.map((page) => [page.number, page.markdown])),
+				pageCount,
+				model: result.model,
+			};
+			opts.onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}`);
+		} catch (error) {
+			opts.abortSignal?.throwIfAborted();
+			const reason = error instanceof Error ? error.message : String(error);
+			opts.onActivity?.(`ocr: unavailable — using pdfjs text (${reason})`);
+		}
+	}
+
 	let messages: Message[] = [{ role: "user", content: prompt, timestamp: Date.now() }];
 	/** Every page the reader extracted or rendered (the citation set). */
 	const consulted = new Set<number>();
@@ -266,12 +325,12 @@ export async function runPdfReaderAgent(
 				try {
 					if (call.name === "pdf_info") {
 						opts.onActivity?.("pdf_info: triaging");
-						const r = await pdfInfoText(pdfPath);
+						const r = await pdfInfoText(pdfPath, ocr);
 						toolResults.push(toolText(call.id, call.name, String(r)));
 					} else if (call.name === "pdf_extract") {
 						const spec = String(args.pages ?? "all");
 						opts.onActivity?.(`pdf_extract: ${spec}`);
-						const r = await pdfExtractText(pdfPath, spec);
+						const r = await pdfExtractText(pdfPath, spec, ocr);
 						toolResults.push(toolText(call.id, call.name, String(r)));
 						for (const p of specNumbers(spec, Infinity)) {
 							consulted.add(p);
@@ -285,7 +344,9 @@ export async function runPdfReaderAgent(
 						// Direct call (not the tool's execute): the loop needs the hits'
 						// pages — a hit's context lines ARE consultation, so they join
 						// the citation set (the unread-finish gate counts them).
-						const { hits } = await pdfSearch(pdfPath, query, { contextLines, literal });
+						const hits = ocr
+							? findInPages(ocr.pages, query, { contextLines, literal })
+							: (await pdfSearch(pdfPath, query, { contextLines, literal })).hits;
 						for (const h of hits) consulted.add(h.page);
 						const cap = hits.slice(0, 40);
 						const body =

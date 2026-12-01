@@ -81,10 +81,7 @@ export function isDictationLanguage(value: unknown): value is DictationLanguage 
 	return DICTATION_LANGUAGES.some(({ code }) => code === value);
 }
 
-/** Only language varies. Keep the owner's tuned streaming parameters. */
+/** Only language varies. Local bridge (Nemotron 3.5 streaming). */
 export function deepgramListenUrl(language: DictationLanguage): string {
-	return "wss://api.deepgram.com/v1/listen" +
-		"?model=nova-3&encoding=linear16&sample_rate=16000&channels=1" +
-		"&smart_format=true&punctuate=true&endpointing=300" +
-		`&language=${encodeURIComponent(language)}`;
+	return `ws://127.0.0.1:8765/listen?language=${encodeURIComponent(language)}`;
 }

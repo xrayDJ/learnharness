@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
-import { parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../src/agent/subagents/pdf-ops.ts";
+import { parsePageSpec, pdfExtract, pdfInfo, pdfPageCount, pdfProbe, pdfSearch } from "../src/agent/subagents/pdf-ops.ts";
 import { tinyPdf } from "./helpers/tiny-pdf.ts";
 
 const FIXTURE = path.join(import.meta.dirname, "fixtures", "sample-3page.pdf");
@@ -24,6 +24,16 @@ describe("pdf-ops — the pdfjs text layer", () => {
 		assert.ok(info.mean_text_length > 0);
 		// fixture has no images
 		assert.ok(info.pages.every((p) => p.image_count === 0));
+	});
+
+	it("pdfPageCount reads the count from a copy — the caller's bytes survive for OCR", async () => {
+		const bytes = new Uint8Array(fs.readFileSync(FIXTURE));
+		const before = bytes.byteLength;
+		assert.equal(await pdfPageCount(bytes), 3);
+		// pdfjs detaches a buffer it parses; the OCR request still needs these
+		// bytes afterwards (base64), so the probe must not consume them.
+		assert.equal(bytes.byteLength, before, "caller buffer not detached");
+		assert.deepEqual([...bytes.subarray(0, 5)], [0x25, 0x50, 0x44, 0x46, 0x2d], "%PDF- still there");
 	});
 
 	it("pdfExtract heads pages and honors the spec", async () => {
