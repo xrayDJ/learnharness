@@ -9,6 +9,11 @@
  * swap puts the wrong words in the user's mouth, and this build would rather
  * name the problem. (2026-12-01 decision; the previous cloud-era behaviour
  * mapped anything unknown onto en-US.)
+ *
+ * Some models advertise base ISO 639 codes only (canary-1b-v2 lists bg, hr, cs,
+ * da, nl, en, …). Asking those for "it-IT" refused every language, so a region
+ * the model does not distinguish now falls back to its base code — still the
+ * same language, never a different one (owner decision, 2026-12-10).
  */
 
 const LOCALES: Record<string, string> = {
@@ -66,7 +71,9 @@ export type LocaleDecision =
 /**
  * Decide what to ask the model for, or refuse with a sentence the status route
  * and the logs can show. An empty `supported` list means the model did not
- * advertise its languages; the request then passes through unchanged.
+ * advertise its languages; the request then passes through unchanged. A model
+ * that distinguishes no region is asked for the base code instead of being
+ * refused: canary-1b-v2 advertises `it`, so "it-IT" becomes "it".
  */
 export function resolveLocale(raw: string | null | undefined, supported: readonly string[]): LocaleDecision {
 	const requested = localeFor(raw);
@@ -79,6 +86,10 @@ export function resolveLocale(raw: string | null | undefined, supported: readonl
 	}
 	if (supported.length === 0 || supported.includes(requested)) {
 		return { ok: true, language: requested };
+	}
+	const base = requested.split("-")[0] as string;
+	if (base !== requested && supported.includes(base)) {
+		return { ok: true, language: base };
 	}
 	return {
 		ok: false,

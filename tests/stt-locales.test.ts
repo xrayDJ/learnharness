@@ -10,6 +10,12 @@ const NEMOTRON = [
 	"ro-RO", "et-EE",
 ];
 
+/** The 25 base codes canary-1b-v2 advertises (read from general.languages). */
+const CANARY = [
+	"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+	"lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
 /** Owner decision (2026-12-01): refuse a language the model cannot speak. */
 describe("dictation locale resolution", () => {
 	it("maps the app's codes onto model locales", () => {
@@ -34,6 +40,27 @@ describe("dictation locale resolution", () => {
 	it("accepts every locale the model advertises", () => {
 		for (const locale of NEMOTRON) {
 			assert.deepEqual(resolveLocale(locale, NEMOTRON), { ok: true, language: locale }, locale);
+		}
+	});
+
+	it("asks a model that distinguishes no region for its base code", () => {
+		// canary-1b-v2 advertises these 25 base codes, so every region locale was
+		// refused before this fallback.
+		for (const [requested, expected] of [["it", "it"], ["en-GB", "en"], ["pt-BR", "pt"], ["es-US", "es"]] as const) {
+			assert.deepEqual(resolveLocale(requested, CANARY), { ok: true, language: expected }, requested);
+		}
+	});
+
+	it("still prefers the exact locale when the model advertises both", () => {
+		assert.deepEqual(resolveLocale("it", ["it", "it-IT"]), { ok: true, language: "it-IT" });
+	});
+
+	it("still refuses a language the model does not speak at all", () => {
+		for (const code of ["ja", "ko", "ar-EG", "af-ZA"]) {
+			const decision = resolveLocale(code, CANARY);
+			assert.equal(decision.ok, false, code);
+			if (decision.ok) continue;
+			assert.match(decision.reason, /does not speak/);
 		}
 	});
 
