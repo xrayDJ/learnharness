@@ -247,11 +247,11 @@ setup_model() {
 	count=${#found[@]}
 	say "The app looks for models in $dir (never downloaded)."
 	if ((count > 0)); then
-		say "Streaming models already there:"
+		say "Models already there:"
 		for ((i = 0; i < count; i++)); do say "  - ${found[$i]}"; done
 		say "  k) keep them"
 	else
-		say "No streaming ASR model there yet."
+		say "No ASR model there yet."
 	fi
 	say "  t) link a GGUF from elsewhere (type its path)"
 	say "  n) no model for now"
@@ -265,7 +265,7 @@ setup_model() {
 		;;
 	t | T)
 		while :; do
-			file="$(ask "Path to a streaming ASR GGUF (empty to skip)")"
+			file="$(ask "Path to an ASR GGUF, streaming or not (empty to skip)")"
 			if [[ -z $file ]]; then
 				say "No model linked."
 				return
@@ -286,7 +286,7 @@ setup_model() {
 	# With several streaming models the app takes the first by name: say which.
 	result="$(check models "$DATA_DIR")"
 	if (("$(json_get "$result" 'j.models.length')" > 1)); then
-		say "Several streaming models are in $dir; the app uses the first by name:"
+		say "Several models are in $dir; the app uses the first by name:"
 		say "  $(json_get "$result" 'j.models[0].path')"
 	fi
 }
