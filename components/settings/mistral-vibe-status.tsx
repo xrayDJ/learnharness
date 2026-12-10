@@ -1,19 +1,19 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MISTRAL_VIBE_MINIMUM_VERSION, type MistralVibeStatus, type UserSettings } from "@/src/core";
+import { MISTRAL_VIBE_MINIMUM_VERSION, MISTRAL_VIBE_SUPPORTED_VERSIONS, unsupportedVibeMessage, type MistralVibeStatus, type UserSettings } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
 
-const STATES = ["not-found", "meets-minimum", "update-required", "version-unchecked"];
+const STATES = ["not-found", "meets-minimum", "update-required", "unsupported", "version-unchecked"];
 const CATALOG_STATES = ["ready", "missing", "expired", "unreadable"];
-const TRUST_STATES = ["trusted", "missing"];
 
 export function mistralVibeStatusLabel(status: MistralVibeStatus | null): string {
 	switch (status?.state) {
 		case "not-found": return "Not found";
 		case "meets-minimum": return `Version ${status.version} · meets minimum`;
 		case "update-required": return `Version ${status.version} · update required`;
+		case "unsupported": return unsupportedVibeMessage(status.version ?? "");
 		default: return "Version could not be checked";
 	}
 }
@@ -26,11 +26,6 @@ export function mistralVibeCatalogLabel(status: MistralVibeStatus | null): strin
 		case "unreadable": return "Model list unreadable: run vibe once to rebuild it";
 		default: return "No model list yet: run vibe once to load it";
 	}
-}
-
-export function mistralVibeTrustLabel(status: MistralVibeStatus | null): string | null {
-	if (status?.state !== "meets-minimum") return null;
-	return status.trust === "trusted" ? "Workspace trusted" : "Workspace not trusted: Check again to fix";
 }
 
 export function MistralVibeInstallationStatus() {
@@ -101,7 +96,7 @@ export function MistralVibeInstallationStatus() {
 			const response = await fetch("/api/mistral-vibe", { cache: "no-store", signal: controller.signal, headers: { "x-learnharness-mistral-vibe": "1" } });
 			if (!response.ok) throw new Error("status unavailable");
 			const value = await response.json() as MistralVibeStatus;
-			if (!STATES.includes(value.state) || !CATALOG_STATES.includes(value.catalog) || !TRUST_STATES.includes(value.trust)
+			if (!STATES.includes(value.state) || !CATALOG_STATES.includes(value.catalog)
 				|| value.minimumVersion !== MISTRAL_VIBE_MINIMUM_VERSION
 				|| !Number.isSafeInteger(value.modelCount) || value.modelCount < 0
 				|| (value.version !== null && (typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)))) throw new Error("invalid status");
@@ -123,7 +118,6 @@ export function MistralVibeInstallationStatus() {
 	}, [enabled, refresh]);
 
 	const catalogLabel = mistralVibeCatalogLabel(status);
-	const trustLabel = mistralVibeTrustLabel(status);
 	return <div className="space-y-2" data-testid="mistral-vibe-installation">
 		<div className="flex items-center gap-3">
 			<span className="font-prose text-(length:--lh-prose-size) text-foreground">Mistral Vibe</span>
@@ -132,12 +126,11 @@ export function MistralVibeInstallationStatus() {
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
 		{enabled && <>
 			<div className="flex flex-wrap items-center gap-3">
-				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : mistralVibeStatusLabel(status)}{!busy && catalogLabel ? ` · ${catalogLabel}` : ""}{!busy && trustLabel ? ` · ${trustLabel}` : ""}</span>
+				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : mistralVibeStatusLabel(status)}{!busy && catalogLabel ? ` · ${catalogLabel}` : ""}</span>
 				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="mistral-vibe-check-again">Check again</Button>
 			</div>
 			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install Mistral Vibe and sign in by running <code>vibe</code> in your terminal, then select a Mistral Vibe model here.</strong> Only Mistral-hosted models from Vibe&apos;s own catalog are offered. LearnHarness starts Vibe when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Turning this on adds one LearnHarness folder to Vibe&apos;s trusted folders (<code>~/.vibe/trusted_folders.toml</code>) so Vibe uses the tutor&apos;s prompt; turning it off removes it.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version, workspace trust and Vibe&apos;s saved model list only—not authentication, model access, or quota. Vibe controls billing. Vibe&apos;s built-in tools stay visible to the model but are refused. Requires v{MISTRAL_VIBE_MINIMUM_VERSION}+.</p>
+			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version and Vibe&apos;s saved model list only—not authentication, model access, or quota. Vibe controls billing. LearnHarness runs Vibe with only its own tools and never changes Vibe&apos;s settings. Supports v{MISTRAL_VIBE_SUPPORTED_VERSIONS.join(", ")}.</p>
 			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
 		</>}
 	</div>;

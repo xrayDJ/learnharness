@@ -4,7 +4,8 @@ import test from "node:test";
 
 import { acpBinaryFor, resolveVibeBinaries } from "../src/agent/mistral-vibe/binary.ts";
 import { inspectVibeInstallation, parseVibeVersion, resolveVibeInstallation } from "../src/agent/mistral-vibe/installation.ts";
-import { createVibeLauncher, VibeLaunchError } from "../src/agent/mistral-vibe/launch.ts";
+import { createVibeLauncher, VibeLaunchError, VibeVersionRefusedError } from "../src/agent/mistral-vibe/launch.ts";
+import { unsupportedVibeMessage } from "../src/core/contracts/mistral-vibe.ts";
 
 test("parses `vibe X.Y.Z` with an optional ignored build part", () => {
 	assert.deepEqual(parseVibeVersion("vibe 3.2.2\n"), [3, 2, 2]);
@@ -32,25 +33,27 @@ test("reports update-required for the newest outdated install, unchecked and not
 	assert.equal(missing.status.state, "not-found");
 });
 
-test("status adds the catalog state, model count and workspace trust; an unusable install is never asked", async () => {
+test("status adds the catalog state and model count; an unusable install is never asked", async () => {
 	const status = await inspectVibeInstallation({
 		refreshModels: async () => ({ catalog: { state: "ready", models: [] }, models: [1, 2] }),
-		ensureTrust: async () => true,
 		findBinary: () => ["/v"], readVersion: async () => "vibe 3.2.2",
 	});
-	assert.deepEqual(status, { state: "meets-minimum", version: "3.2.2", minimumVersion: "3.2.2", catalog: "ready", modelCount: 2, trust: "trusted" });
-	const untrusted = await inspectVibeInstallation({
-		refreshModels: async () => ({ catalog: { state: "ready", models: [] }, models: [1] }),
-		ensureTrust: async () => false,
-		findBinary: () => ["/v"], readVersion: async () => "vibe 3.2.2",
-	});
-	assert.equal(untrusted.trust, "missing");
-	const outdated = await inspectVibeInstallation({
-		refreshModels: async () => assert.fail("an unusable install is never asked for models"),
-		ensureTrust: async () => assert.fail("nor to trust the workspace"),
-		findBinary: () => ["/v"], readVersion: async () => "vibe 3.0.0",
-	});
-	assert.deepEqual([outdated.modelCount, outdated.trust], [0, "missing"]);
+	assert.deepEqual(status, { state: "meets-minimum", version: "3.2.2", minimumVersion: "3.2.2", catalog: "ready", modelCount: 2 });
+	for (const version of ["vibe 3.0.0", "vibe 3.3.0"]) {
+		const unusable = await inspectVibeInstallation({
+			refreshModels: async () => assert.fail("an unusable install is never asked for models"),
+			findBinary: () => ["/v"], readVersion: async () => version,
+		});
+		assert.equal(unusable.modelCount, 0);
+	}
+});
+
+test("only supported versions run: a newer one is unsupported, preferred over an outdated one, and a supported one wins", async () => {
+	const newer = await resolveVibeInstallation(() => ["/a", "/b"], async (binary) => binary === "/a" ? "vibe 3.1.0" : "vibe 3.3.0");
+	assert.deepEqual(newer, { binary: "/b", status: { state: "unsupported", version: "3.3.0", minimumVersion: "3.2.2" } });
+	const supported = await resolveVibeInstallation(() => ["/a", "/b"], async (binary) => binary === "/a" ? "vibe 3.3.0" : "vibe 3.2.2");
+	assert.deepEqual(supported, { binary: "/b", status: { state: "meets-minimum", version: "3.2.2", minimumVersion: "3.2.2" } });
+	assert.equal(unsupportedVibeMessage("3.3.0"), "Mistral Vibe 3.3.0 isn't supported (supported: 3.2.2).");
 });
 
 test("discovery searches PATH, then uv/pipx/~/.local/bin and system dirs, without duplicates", () => {
@@ -78,6 +81,8 @@ test("the launcher refuses outdated or unverifiable installs, returns null when 
 		(error) => error instanceof VibeLaunchError && /3\.0\.0 requires an update/.test(error.message));
 	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "??", spawnProcess })(options),
 		(error) => error instanceof VibeLaunchError && /could not be checked/.test(error.message));
+	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "vibe 3.3.0", spawnProcess })(options),
+		(error) => error instanceof VibeVersionRefusedError && error.message === "Mistral Vibe 3.3.0 isn't supported (supported: 3.2.2).");
 	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/bin/vibe"], readVersion: async () => "vibe 3.2.2", acpExists: () => false, spawnProcess })(options),
 		(error) => error instanceof VibeLaunchError && /vibe-acp not found/.test(error.message));
 	const spawned: unknown[] = [];

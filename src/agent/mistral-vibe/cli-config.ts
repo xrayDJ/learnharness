@@ -1,12 +1,11 @@
 import type { ThinkingLevel, Api, Model } from "@earendil-works/pi-ai";
 
 import { externalCliEnv } from "../../core/auth-env.ts";
-import { VIBE_AGENT_NAME } from "./constants.ts";
+import { VIBE_PATCH_PROMPT_FILE, VIBE_PATCH_SWITCH } from "./patch.ts";
 
 /** Every Vibe built-in tool: the names in Vibe 3.2.2's config schema `tools` table, plus
- * the Core tools it omits there. Vibe cannot hide them (its file system tools are wired
- * into the Rust core), so each is pinned to `never` and refused, in `VIBE_TOOLS` and again
- * in the turn's agent profile. */
+ * the Core tools it omits there. The patch (patch.ts) keeps them from the model; each is
+ * also pinned to `never` in `VIBE_TOOLS`, so one that slipped through is still refused. */
 export const VIBE_BUILTIN_TOOLS = [
 	"ask_user_question", "bash", "bash_log_file", "bash_output", "bash_sessions", "bash_stdin",
 	"edit", "git_bash", "git_bash_log_file", "git_bash_output", "git_bash_sessions", "git_bash_stdin",
@@ -15,8 +14,16 @@ export const VIBE_BUILTIN_TOOLS = [
 	"run_typescript", "unified_harness_scratchpad",
 ] as const;
 
-/** Inherited variables that would narrow or re-scope the tool set; the bridge must stay reachable. */
-const DROPPED_INHERITED = ["VIBE_ENABLED_TOOLS", "VIBE_DISABLED_TOOLS", "VIBE_DEFAULT_AGENT", "VIBE_DEFAULT_APPROVAL_POLICY", "VIBE_ACTIVE_MODEL", "VIBE_SYSTEM_PROMPT_ID"];
+/** Inherited variables that would narrow or re-scope the tool set (the bridge must stay
+ * reachable), or load other Python code into Vibe beside the patch. */
+const DROPPED_INHERITED = [
+	"VIBE_ENABLED_TOOLS", "VIBE_DISABLED_TOOLS", "VIBE_DEFAULT_AGENT", "VIBE_DEFAULT_APPROVAL_POLICY", "VIBE_ACTIVE_MODEL", "VIBE_SYSTEM_PROMPT_ID",
+	"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONSAFEPATH", "PYTHONNOUSERSITE", "PYTHONINSPECT",
+	VIBE_PATCH_SWITCH, VIBE_PATCH_PROMPT_FILE,
+];
+
+/** Vibe's own tools that `VIBE_DISABLED_TOOLS` switches off (the patch handles the Core ones). */
+export const VIBE_DISABLED_EXTRAS = ["todo", "unified_harness_scratchpad", "cron", "compact_context", "get_goal", "create_goal", "update_goal"] as const;
 
 /** The `VIBE_TOOLS` table: this turn's bridge tools always run; every built-in is refused. */
 export function toVibeToolPermissions(bridgePermissionNames: readonly string[]): Record<string, { permission: "always" | "never" }> {
@@ -47,7 +54,7 @@ function lockedDownEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	};
 }
 
-/** Env for a session that runs no turn (workspace trust, the model list). */
+/** Env for a session that runs no turn (the model list): stock Vibe, unpatched. */
 export function toVibeServiceEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	return lockedDownEnv(env);
 }
@@ -55,15 +62,21 @@ export function toVibeServiceEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 /**
  * Turn env: the server's own env minus LearnHarness-injected credentials (Vibe owns its auth
  * through its keyring/`.env`), with VIBE_* overrides. Vibe's environment layer outranks the
- * user and project config.toml; only an enforced admin config sits above it. The
- * `learnharness` agent profile in the turn folder carries the tutor's prompt.
+ * user and project config.toml; only an enforced admin config sits above it. PYTHONPATH and
+ * the switch load the patch, which gives Vibe the tutor's prompt from `promptFile`.
  */
-export function toVibeEnv(input: { mcpServersEnv: string; bridgePermissionNames: readonly string[] }, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function toVibeEnv(
+	input: { mcpServersEnv: string; bridgePermissionNames: readonly string[]; patchDir: string; promptFile: string },
+	env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
 	return {
 		...lockedDownEnv(env),
 		VIBE_MCP_SERVERS: input.mcpServersEnv,
 		VIBE_TOOLS: JSON.stringify(toVibeToolPermissions(input.bridgePermissionNames)),
-		VIBE_DEFAULT_AGENT: VIBE_AGENT_NAME,
+		VIBE_DISABLED_TOOLS: JSON.stringify(VIBE_DISABLED_EXTRAS),
+		PYTHONPATH: input.patchDir,
+		[VIBE_PATCH_SWITCH]: "1",
+		[VIBE_PATCH_PROMPT_FILE]: input.promptFile,
 	};
 }
 

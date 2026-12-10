@@ -42,7 +42,6 @@ import {
 	promptOverrides,
 	readSettingsRecord,
 	refreshWorkerRequestAdmission,
-	syncMistralVibeTrust,
 	themeStore,
 	validateChatSettings,
 	validateModelsSettings,
@@ -159,8 +158,6 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 	// Only a successful durable write changes admission. Increasing the
 	// limit immediately drains queued requests; decreasing never cancels active work.
 	refreshWorkerRequestAdmission();
-	// Vibe reads the tutor's prompt only from a folder it trusts: on/off adds/removes that trust.
-	if (section === "mistralVibe") await syncMistralVibeTrust(stored.mistralVibe?.enabled === true);
 	const fileAccessError = fileAccessConfigurationError();
 	return Response.json({ settings: stored, ...(fileAccessError ? { fileAccessError } : {}) });
 }

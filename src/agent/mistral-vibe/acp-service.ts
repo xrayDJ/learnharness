@@ -1,11 +1,10 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AcpClosedError, AcpConnection, configOptionValues, openAcpSession } from "./acp-connection.ts";
 import { toVibeServiceEnv } from "./cli-config.ts";
-import { runVibeAcp, type RunVibe } from "./launch.ts";
-import { vibeWorkspaceDir } from "./workspace.ts";
+import { runVibeAcp, VibeVersionRefusedError, type RunVibe } from "./launch.ts";
 
 const SERVICE_TIMEOUT_MS = 20_000;
 
@@ -13,11 +12,17 @@ type Session = { connection: AcpConnection; sessionId: string; configOptions: un
 
 /**
  * Opens one ACP session in `cwd` that never prompts the model, runs `use`, then
- * stops the agent. Null when Vibe is missing, unusable or too slow.
+ * stops the agent. Null when Vibe is missing, failed or too slow; a version that
+ * never runs here throws VibeVersionRefusedError.
  */
 async function withServiceSession<T>(runVibe: RunVibe, cwd: string, use: (session: Session) => Promise<T>): Promise<T | null> {
 	let child: Awaited<ReturnType<RunVibe>>;
-	try { child = await runVibe({ cwd, env: toVibeServiceEnv() }); } catch { return null; }
+	try {
+		child = await runVibe({ cwd, env: toVibeServiceEnv() });
+	} catch (error) {
+		if (error instanceof VibeVersionRefusedError) throw error;
+		return null;
+	}
 	if (!child) return null;
 	const connection = new AcpConnection(child, {
 		onNotification: () => {},
@@ -40,26 +45,20 @@ async function withServiceSession<T>(runVibe: RunVibe, cwd: string, use: (sessio
 	}
 }
 
-/** Asks Vibe to trust LearnHarness's workspace (`trust_cwd`), as its own trust prompt would. True when Vibe reports it trusted. */
-export async function grantVibeWorkspaceTrust(runVibe: RunVibe = runVibeAcp, workspace: string = vibeWorkspaceDir()): Promise<boolean> {
-	// Vibe offers a decision only for a folder holding something it would load. An empty
-	// `.vibe/prompts` qualifies and changes nothing: turns run in their own subfolders.
-	await mkdir(join(workspace, ".vibe", "prompts"), { recursive: true, mode: 0o700 });
-	const result = await withServiceSession(runVibe, workspace, async ({ connection, sessionId }) => {
-		const decided = await connection.request("_trust/decision", { sessionId, decision: "trust_cwd", cwd: workspace });
-		return decided.trust_status === "trusted";
-	});
-	return result === true;
-}
+export type ListAcceptedModels = (runVibe?: RunVibe) => Promise<string[] | null>;
 
-export type ListAcceptedModels = () => Promise<string[] | null>;
-
-/** The model names Vibe offers a session (its `model` option), read in an empty folder. No model call. */
-export const listVibeAcceptedModels: ListAcceptedModels = async () => {
+/**
+ * The model names Vibe offers a session (its `model` option), read in an empty folder. No
+ * model call. None for a Vibe version that never runs here, so its models are unavailable.
+ */
+export const listVibeAcceptedModels: ListAcceptedModels = async (runVibe: RunVibe = runVibeAcp) => {
 	const cwd = await mkdtemp(join(tmpdir(), "learnharness-mistral-vibe-models-"));
 	try {
-		const names = await withServiceSession(runVibeAcp, cwd, async ({ configOptions }) => configOptionValues(configOptions, "model"));
+		const names = await withServiceSession(runVibe, cwd, async ({ configOptions }) => configOptionValues(configOptions, "model"));
 		return names && names.length > 0 ? names : null;
+	} catch (error) {
+		if (error instanceof VibeVersionRefusedError) return [];
+		throw error;
 	} finally {
 		await rm(cwd, { recursive: true, force: true });
 	}

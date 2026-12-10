@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { externalCliEnv } from "../../core/auth-env.ts";
-import { MISTRAL_VIBE_MINIMUM_VERSION, type MistralVibeStatus } from "../../core/contracts/mistral-vibe.ts";
+import { MISTRAL_VIBE_MINIMUM_VERSION, MISTRAL_VIBE_SUPPORTED_VERSIONS, type MistralVibeStatus } from "../../core/contracts/mistral-vibe.ts";
 import { getVibeBinaryCandidates } from "./binary.ts";
 import type { VibeCatalog } from "./catalog.ts";
 
@@ -16,7 +16,7 @@ export const readVibeVersion: ReadVibeVersion = (binary) => new Promise((resolve
 	}, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
 
-type InstallationStatus = Omit<MistralVibeStatus, "catalog" | "modelCount" | "trust">;
+type InstallationStatus = Omit<MistralVibeStatus, "catalog" | "modelCount">;
 
 export interface VibeInstallationResolution {
 	binary: string | null;
@@ -39,7 +39,11 @@ export function parseVibeVersion(output: string): number[] | null {
 	return parts.every(Number.isSafeInteger) ? parts : null;
 }
 
-/** First candidate meeting the minimum, in discovery order; else the newest outdated one. */
+/**
+ * The first supported candidate, in discovery order; else the newest unsupported (newer)
+ * one; else the newest outdated one. Only verified versions run: LearnHarness patches
+ * Vibe's internals (patch.ts), which may change in any release.
+ */
 export async function resolveVibeInstallation(
 	findBinaries: FindVibeBinaries = getVibeBinaryCandidates,
 	readVersion: ReadVibeVersion = readVibeVersion,
@@ -49,6 +53,7 @@ export async function resolveVibeInstallation(
 	const candidates = typeof found === "string" ? [found] : found ?? [];
 	const seen = new Set<string>();
 	let bestOutdated: { binary: string; status: InstallationStatus; parts: number[] } | undefined;
+	let bestUnsupported: { binary: string; status: InstallationStatus; parts: number[] } | undefined;
 	for (const binary of signal?.aborted ? [] : candidates) {
 		if (signal?.aborted) break;
 		if (!binary || seen.has(binary)) continue;
@@ -64,14 +69,21 @@ export async function resolveVibeInstallation(
 		const parts = parseVibeVersion(output);
 		if (!parts) continue;
 		const version = parts.join(".");
-		if (compareVersionParts(parts, minimumParts) >= 0) {
+		if (MISTRAL_VIBE_SUPPORTED_VERSIONS.includes(version)) {
 			return { binary, status: { state: "meets-minimum", version, minimumVersion } };
+		}
+		if (compareVersionParts(parts, minimumParts) >= 0) {
+			if (!bestUnsupported || compareVersionParts(parts, bestUnsupported.parts) > 0) {
+				bestUnsupported = { binary, status: { state: "unsupported", version, minimumVersion }, parts };
+			}
+			continue;
 		}
 		if (!bestOutdated || compareVersionParts(parts, bestOutdated.parts) > 0) {
 			bestOutdated = { binary, status: { state: "update-required", version, minimumVersion }, parts };
 		}
 	}
-	if (bestOutdated) return { binary: bestOutdated.binary, status: bestOutdated.status };
+	const best = bestUnsupported ?? bestOutdated;
+	if (best) return { binary: best.binary, status: best.status };
 	const state = seen.size || signal?.aborted ? "version-unchecked" : "not-found";
 	return { binary: null, status: { state, version: null, minimumVersion } };
 }
@@ -79,16 +91,14 @@ export async function resolveVibeInstallation(
 export type InspectVibeDeps = {
 	/** Re-asks Vibe which catalog models it runs (models.ts; injected to avoid an import cycle). */
 	refreshModels: () => Promise<{ catalog: VibeCatalog; models: unknown[] }>;
-	/** Trusts the workspace when it is not yet (Check again restores a removed entry); true when trusted. */
-	ensureTrust: () => Promise<boolean>;
 	findBinary?: FindVibeBinaries;
 	readVersion?: ReadVibeVersion;
 };
 
-export async function inspectVibeInstallation({ refreshModels, ensureTrust, findBinary = getVibeBinaryCandidates, readVersion = readVibeVersion }: InspectVibeDeps): Promise<MistralVibeStatus> {
+export async function inspectVibeInstallation({ refreshModels, findBinary = getVibeBinaryCandidates, readVersion = readVibeVersion }: InspectVibeDeps): Promise<MistralVibeStatus> {
 	const { status } = await resolveVibeInstallation(findBinary, readVersion);
-	// Only a usable install is asked which models it runs, or to trust the workspace.
-	if (status.state !== "meets-minimum") return { ...status, catalog: "missing", modelCount: 0, trust: "missing" };
-	const [{ catalog, models }, trusted] = await Promise.all([refreshModels(), ensureTrust()]);
-	return { ...status, catalog: catalog.state, modelCount: models.length, trust: trusted ? "trusted" : "missing" };
+	// Only a usable install is asked which models it runs.
+	if (status.state !== "meets-minimum") return { ...status, catalog: "missing", modelCount: 0 };
+	const { catalog, models } = await refreshModels();
+	return { ...status, catalog: catalog.state, modelCount: models.length };
 }

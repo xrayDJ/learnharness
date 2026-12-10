@@ -26,7 +26,8 @@ const { toVibeModel } = await import("../src/agent/mistral-vibe/catalog.ts");
 const { createMistralVibeStreamFunction } = await import("../src/agent/mistral-vibe/stream.ts");
 const { VibeLaunchError } = await import("../src/agent/mistral-vibe/launch.ts");
 const { MistralVibeError } = await import("../src/agent/mistral-vibe/constants.ts");
-const { vibeWorkspaceDir } = await import("../src/agent/mistral-vibe/workspace.ts");
+const { vibeTurnsDir } = await import("../src/agent/mistral-vibe/turn-dir.ts");
+const { vibePatchDir, VIBE_PATCH_SOURCE } = await import("../src/agent/mistral-vibe/patch.ts");
 const { authEnvRecord } = await import("../src/core/auth-env.ts");
 type RunVibe = import("../src/agent/mistral-vibe/launch.ts").RunVibe;
 
@@ -37,10 +38,9 @@ const TEXT_ONLY = toVibeModel({ id: "zai-glm-5-3", label: "GLM 5.3", provider: n
 
 const ASK: Tool = { name: "ask_learner", description: "Ask the learner", parameters: { type: "object", properties: { question: { type: "string" } }, required: ["question"] } };
 const HI: Message = { role: "user", content: "hi", timestamp: 0 };
-const TRUSTED = () => true;
 
 type Run = { env: NodeJS.ProcessEnv; cwd: string };
-type Record = { cwd: string; env: { [name: string]: string }; requests: { method: string; params: { [key: string]: unknown } }[]; prompt: string | null; agent: string | null };
+type Record = { cwd: string; env: { [name: string]: string }; requests: { method: string; params: { [key: string]: unknown } }[]; prompt: string | null; cwdEntries: string[] };
 
 function fakeRunner(scenario: unknown[], record?: string, runs: Run[] = []): RunVibe {
 	return (options) => {
@@ -79,7 +79,7 @@ test("a reply streams reasoning and text as deltas, split into blocks by message
 		{ think: "Thinking about it.", id: "t1" },
 		{ say: "Hello there!", id: "m1", split: 3 },
 		{ say: "Second block.", id: "m2" },
-	]), TRUSTED);
+	]));
 	const { events, message } = await collect(stream(VISION, context([HI])));
 	assert.equal(message.stopReason, "stop");
 	assert.deepEqual(message.content, [
@@ -99,7 +99,7 @@ test("a reply streams reasoning and text as deltas, split into blocks by message
 	assert.equal(message.provider, "mistral-vibe");
 });
 
-test("the session runs in a turn folder with the tutor's prompt, the agent profile, model, thinking, ask mode and tool permissions", async (t) => {
+test("the session runs patched, in an empty turn folder, with the tutor's prompt file, model, thinking, ask mode and tool permissions", async (t) => {
 	const dir = scratch(t);
 	const record = join(dir, "record.json");
 	const runs: Run[] = [];
@@ -109,18 +109,21 @@ test("the session runs in a turn folder with the tutor's prompt, the agent profi
 	realEnv.delete("LH_TEST_INJECTED");
 	process.env.VIBE_ENABLED_TOOLS = '["bash"]';
 	process.env.VIBE_DEFAULT_AGENT = "plan";
-	t.after(() => { delete process.env.LH_TEST_INJECTED; fillGap.delete("LH_TEST_INJECTED"); delete process.env.VIBE_ENABLED_TOOLS; delete process.env.VIBE_DEFAULT_AGENT; });
+	process.env.PYTHONPATH = "/somewhere/else";
+	t.after(() => { delete process.env.LH_TEST_INJECTED; fillGap.delete("LH_TEST_INJECTED"); delete process.env.VIBE_ENABLED_TOOLS; delete process.env.VIBE_DEFAULT_AGENT; delete process.env.PYTHONPATH; });
 
-	const stream = createMistralVibeStreamFunction(fakeRunner([{ say: "ok" }], record, runs), TRUSTED);
+	const stream = createMistralVibeStreamFunction(fakeRunner([{ say: "ok" }], record, runs));
 	await collect(stream(VISION, context([HI], [ASK], "Teach well."), { reasoning: "medium" }));
 
 	const seen = readRecord(record);
 	assert.equal(seen.cwd, runs[0]!.cwd);
-	assert.ok(seen.cwd.startsWith(join(vibeWorkspaceDir(), "turns")), "each turn runs inside the trusted workspace");
-	assert.equal(seen.prompt, "Teach well.");
-	assert.match(seen.agent!, /^system_prompt_id = "learnharness"$/m);
-	assert.match(seen.agent!, /^\[tools\.bash\]\npermission = "never"$/m);
-	assert.match(seen.agent!, /^\[tools\.web_fetch\]\npermission = "never"$/m);
+	assert.ok(seen.cwd.startsWith(vibeTurnsDir()), "each turn runs in its own folder");
+	assert.deepEqual(seen.cwdEntries, [], "Vibe's working folder is empty");
+	assert.equal(seen.prompt, "Teach well.", "the patch reads the tutor's prompt from the named file");
+	assert.equal(seen.env.LH_VIBE_TOOLS_ONLY, "1");
+	assert.equal(seen.env.PYTHONPATH, vibePatchDir(), "only the patch is on Vibe's PYTHONPATH");
+	assert.equal(readFileSync(join(vibePatchDir(), "sitecustomize.py"), "utf8"), VIBE_PATCH_SOURCE);
+	assert.deepEqual(JSON.parse(seen.env.VIBE_DISABLED_TOOLS!), ["todo", "unified_harness_scratchpad", "cron", "compact_context", "get_goal", "create_goal", "update_goal"]);
 	assert.deepEqual(seen.requests.map((request) => request.method), [
 		"initialize", "session/new", "session/set_config_option", "session/set_config_option", "session/set_config_option", "session/prompt",
 	]);
@@ -130,7 +133,7 @@ test("the session runs in a turn folder with the tutor's prompt, the agent profi
 
 	assert.equal(seen.env.LH_TEST_INJECTED, undefined, "LearnHarness-injected credentials never reach the CLI");
 	assert.equal(seen.env.VIBE_ENABLED_TOOLS, undefined, "an inherited tool filter must not hide the bridge");
-	assert.equal(seen.env.VIBE_DEFAULT_AGENT, "learnharness", "the turn's own agent profile wins over an inherited one");
+	assert.equal(seen.env.VIBE_DEFAULT_AGENT, undefined, "an inherited agent must not replace the tutor's prompt");
 	assert.equal(seen.env.VIBE_INCLUDE_PROJECT_CONTEXT, "false");
 	assert.equal(seen.env.VIBE_ENABLE_CONNECTORS, "false");
 	const tools = JSON.parse(seen.env.VIBE_TOOLS!) as { [name: string]: { permission: string } };
@@ -143,7 +146,7 @@ test("the session runs in a turn folder with the tutor's prompt, the agent profi
 	assert.match(server!.headers.Authorization, /^Bearer [0-9a-f]{64}$/);
 	assert.equal(server!.tool_timeout_sec, 1800);
 	await sleep(100);
-	assert.ok(!existsSync(runs[0]!.cwd), "the turn folder is removed after the run");
+	assert.ok(!existsSync(runs[0]!.cwd) && !existsSync(seen.env.LH_VIBE_SYSTEM_PROMPT_FILE!), "the turn folder and prompt are removed after the run");
 });
 
 test("a bridge call ends the response with that tool call; its result resumes the same session", async () => {
@@ -151,7 +154,7 @@ test("a bridge call ends the response with that tool call; its result resumes th
 	const stream = createMistralVibeStreamFunction(fakeRunner([
 		{ say: "Let me ask." },
 		{ call: { name: "ask_learner", arguments: { question: "Ready?" } } },
-	], undefined, runs), TRUSTED);
+	], undefined, runs));
 	const options = { sessionId: "vibe-session" };
 	const first = await collect(stream(VISION, context([HI], [ASK]), options));
 	assert.equal(first.message.stopReason, "toolUse");
@@ -170,7 +173,7 @@ test("a bridge call ends the response with that tool call; its result resumes th
 });
 
 test("schema-invalid arguments go back to the model and are never admitted", async () => {
-	const stream = createMistralVibeStreamFunction(fakeRunner([{ call: { name: "ask_learner", arguments: { wrong: 1 } } }]), TRUSTED);
+	const stream = createMistralVibeStreamFunction(fakeRunner([{ call: { name: "ask_learner", arguments: { wrong: 1 } } }]));
 	const { message } = await collect(stream(VISION, context([HI], [ASK]), { sessionId: "s" }));
 	assert.equal(message.stopReason, "stop");
 	assert.ok(!message.content.some((block) => block.type === "toolCall"));
@@ -192,7 +195,7 @@ test("the newest learner message's images go inline; older ones become view_imag
 		{ listTools: true },
 		{ call: { name: "view_image", arguments: { id: 1 } } },
 		{ call: { name: "view_image", arguments: { id: 2 } } },
-	], record), TRUSTED);
+	], record));
 	const { message } = await collect(stream(VISION, context(messages, [ASK]), { sessionId: "s" }));
 	const seen = readRecord(record);
 	assert.deepEqual(seen.requests.find((request) => request.method === "session/prompt")!.params.prompt, [
@@ -213,12 +216,12 @@ test("a lone message's images go inline and a text-only model gets an omission n
 	const record = join(dir, "record.json");
 	const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
 	const withImage: Message = { role: "user", content: [{ type: "text", text: "Look" }, image], timestamp: 0 };
-	await collect(createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record), TRUSTED)(VISION, context([withImage], [ASK])));
+	await collect(createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record))(VISION, context([withImage], [ASK])));
 	assert.deepEqual(readRecord(record).requests.find((request) => request.method === "session/prompt")!.params.prompt, [
 		{ type: "text", text: "Look" },
 		{ type: "image", mimeType: "image/png", data: "AA==" },
 	]);
-	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record), TRUSTED)(TEXT_ONLY, context([withImage], [ASK])));
+	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record))(TEXT_ONLY, context([withImage], [ASK])));
 	assert.deepEqual(readRecord(record).requests.find((request) => request.method === "session/prompt")!.params.prompt, [
 		{ type: "text", text: "Look\n[image omitted: this model can't view images]" },
 	]);
@@ -226,12 +229,12 @@ test("a lone message's images go inline and a text-only model gets an omission n
 });
 
 test("every permission Vibe asks for is refused", async () => {
-	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ permission: "bash" }]), TRUSTED)(VISION, context([HI])));
+	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ permission: "bash" }]))(VISION, context([HI])));
 	assert.deepEqual(textOf(message), ["permission: deny"]);
 });
 
 test("stop reasons and failures: limits stop with length, errors and exits report their message", async () => {
-	const run = (scenario: unknown[]) => collect(createMistralVibeStreamFunction(fakeRunner(scenario), TRUSTED)(VISION, context([HI])));
+	const run = (scenario: unknown[]) => collect(createMistralVibeStreamFunction(fakeRunner(scenario))(VISION, context([HI])));
 	assert.equal((await run([{ say: "partial" }, { stop: "max_tokens" }])).message.stopReason, "length");
 	assert.equal((await run([{ stop: "max_turn_requests" }])).message.stopReason, "length");
 	const refused = await run([{ stop: "refusal" }]);
@@ -247,7 +250,7 @@ test("stop reasons and failures: limits stop with length, errors and exits repor
 
 test("a model Vibe refuses fails the response with Vibe's message", async () => {
 	const unknown = toVibeModel({ id: "mistral-medium-latest", label: "Medium", provider: null, max_context_length: 1000, parameters: { reasoning: [] }, capabilities: {} })!;
-	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ say: "never" }]), TRUSTED)(unknown, context([HI])));
+	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ say: "never" }]))(unknown, context([HI])));
 	assert.equal(message.errorMessage, "Unknown model: mistral-medium-latest");
 });
 
@@ -255,21 +258,19 @@ test("abort cancels the session, kills the agent and ends with aborted", async (
 	const dir = scratch(t);
 	const record = join(dir, "record.json");
 	const controller = new AbortController();
-	const stream = createMistralVibeStreamFunction(fakeRunner([{ say: "working" }, { hang: true }], record), TRUSTED)(VISION, context([HI]), { signal: controller.signal });
+	const stream = createMistralVibeStreamFunction(fakeRunner([{ say: "working" }, { hang: true }], record))(VISION, context([HI]), { signal: controller.signal });
 	setTimeout(() => controller.abort(), 300);
 	const { message } = await collect(stream);
 	assert.equal(message.stopReason, "aborted");
 });
 
-test("a missing CLI, a launch refusal and an untrusted workspace report their own messages", async () => {
-	const missing = await collect(createMistralVibeStreamFunction(() => null, TRUSTED)(VISION, context([HI])));
+test("a missing CLI, a launch refusal and a patch refusal report their own messages", async () => {
+	const missing = await collect(createMistralVibeStreamFunction(() => null)(VISION, context([HI])));
 	assert.equal(missing.message.errorMessage, MistralVibeError.CliNotFound);
-	const outdated = await collect(createMistralVibeStreamFunction(() => { throw new VibeLaunchError("Mistral Vibe 3.0.0 requires an update."); }, TRUSTED)(VISION, context([HI])));
+	const outdated = await collect(createMistralVibeStreamFunction(() => { throw new VibeLaunchError("Mistral Vibe 3.0.0 requires an update."); })(VISION, context([HI])));
 	assert.equal(outdated.message.errorMessage, "Mistral Vibe 3.0.0 requires an update.");
-	let launched = false;
-	const untrusted = await collect(createMistralVibeStreamFunction(() => { launched = true; return null; }, () => false)(VISION, context([HI])));
-	assert.match(untrusted.message.errorMessage!, /does not trust LearnHarness's workspace/);
-	assert.equal(launched, false, "an untrusted workspace never starts Vibe, which would use its own prompt");
+	const refused = await collect(createMistralVibeStreamFunction(fakeRunner([{ stderr: "LearnHarness Vibe patch: Vibe's core has no HarnessSession.create/restore" }, { exit: 78 }]))(VISION, context([HI])));
+	assert.equal(refused.message.errorMessage, "Mistral Vibe could not be prepared for LearnHarness: Vibe's core has no HarnessSession.create/restore.");
 });
 
 test("model fixtures carry catalog capabilities", () => {

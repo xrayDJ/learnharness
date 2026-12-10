@@ -2,13 +2,12 @@ import { inspectVibeInstallation } from "../agent/mistral-vibe/installation.ts";
 import { refreshVibeModels } from "../agent/mistral-vibe/models.ts";
 import { initAuthEnv } from "./keys.ts";
 import { subscriptionRequestOrigin } from "./web-subscription-http.ts";
-import { ensureMistralVibeTrust, mistralVibeEnabled } from "./mistral-vibe-config.ts";
+import { mistralVibeEnabled } from "./mistral-vibe-config.ts";
 
-/** The Settings status seam: initialize provenance before any child env is copied.
- * Also restores the workspace trust if its entry was removed outside LearnHarness. */
+/** The Settings status seam: initialize provenance before any child env is copied. */
 export async function mistralVibeInstallationStatus() {
 	initAuthEnv();
-	return inspectVibeInstallation({ refreshModels: refreshVibeModels, ensureTrust: () => ensureMistralVibeTrust() });
+	return inspectVibeInstallation({ refreshModels: refreshVibeModels });
 }
 
 /** Same-origin browser intent, not user authentication. No CORS grants. */

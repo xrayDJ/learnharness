@@ -3,19 +3,25 @@ export const MISTRAL_VIBE_PROVIDER = "mistral-vibe";
 /** Where the Mistral-hosted model list comes from: Vibe's own catalog cache. */
 export type MistralVibeCatalogState = "ready" | "missing" | "expired" | "unreadable";
 
-/** Whether Vibe trusts LearnHarness's workspace folder, which the tutor's prompt needs. */
-export type MistralVibeTrustState = "trusted" | "missing";
-
-/** Installation/version, catalog-cache and workspace-trust state only. Never an authentication, quota, or billing verdict. */
+/**
+ * Installation/version and catalog-cache state only. Never an authentication, quota, or
+ * billing verdict. `meets-minimum` is a supported version; `unsupported` is a newer one
+ * LearnHarness's Vibe patch was not verified against.
+ */
 export interface MistralVibeStatus {
-	state: "not-found" | "meets-minimum" | "update-required" | "version-unchecked";
+	state: "not-found" | "meets-minimum" | "update-required" | "unsupported" | "version-unchecked";
 	version: string | null;
 	minimumVersion: string;
 	catalog: MistralVibeCatalogState;
 	modelCount: number;
-	trust: MistralVibeTrustState;
 }
 
-// The only version whose ACP agent, VIBE_* config layer, VIBE_TOOLS permissions,
-// workspace trust and agent-profile prompts were verified against a live CLI.
+// The versions whose ACP agent, VIBE_* config layer and internals the LearnHarness
+// patch (src/agent/mistral-vibe/patch.ts) were verified against a live CLI.
+export const MISTRAL_VIBE_SUPPORTED_VERSIONS: readonly string[] = ["3.2.2"];
 export const MISTRAL_VIBE_MINIMUM_VERSION = "3.2.2";
+
+/** The Settings status and the refusal for a Vibe version the patch was not verified against. */
+export function unsupportedVibeMessage(version: string, supported: readonly string[] = MISTRAL_VIBE_SUPPORTED_VERSIONS): string {
+	return `Mistral Vibe ${version} isn't supported (supported: ${supported.join(", ")}).`;
+}

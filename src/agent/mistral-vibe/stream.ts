@@ -27,12 +27,12 @@ import { MistralVibeError } from "./constants.ts";
 import { runVibeAcp, VibeLaunchError, type RunVibe } from "./launch.ts";
 import { createVibeToolBridge, type PendingToolCall, type VibeToolBridge } from "./tool-bridge.ts";
 import { toVibeInput, type AcpPromptBlock } from "./transcript.ts";
-import { createVibeTurnDir, isVibeWorkspaceTrusted, removeVibeTurnDir } from "./workspace.ts";
+import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE } from "./patch.ts";
+import { createVibeTurnDir, removeVibeTurnDir, type VibeTurnDir } from "./turn-dir.ts";
 
 const ABORT_MESSAGE = "Request was aborted";
 const START_FAILED_MESSAGE = "vibe-acp failed to start";
 const MALFORMED_MESSAGE = "vibe-acp emitted malformed output";
-const UNTRUSTED_MESSAGE = "Mistral Vibe does not trust LearnHarness's workspace, so it would ignore the tutor's prompt. Use Check again in Settings → Providers → Mistral Vibe.";
 
 /** ACP stop reasons (`session/prompt` result) that end a response normally. */
 const STOP_REASONS: Record<string, StopReason> = {
@@ -226,7 +226,7 @@ class VibeProcess implements LiveProcess {
 	constructor(
 		private readonly child: ChildProcessWithoutNullStreams,
 		private readonly bridge: VibeToolBridge,
-		private readonly turnDir: string,
+		private readonly turnDir: VibeTurnDir,
 		private turn: VibeTurn,
 		readonly owner: symbol,
 		readonly sessionId: string | undefined,
@@ -244,7 +244,7 @@ class VibeProcess implements LiveProcess {
 	}
 
 	start(settings: RunSettings, signal: AbortSignal | undefined): void {
-		this.child.once("close", (code: number | null) => this.endRun(null, `vibe-acp exited with code ${code}`));
+		this.child.once("close", (code: number | null) => this.endRun(null, code === VIBE_PATCH_REFUSED_EXIT_CODE ? patchRefusalMessage(this.stderr) : `vibe-acp exited with code ${code}`));
 		this.child.once("error", (error) => {
 			console.error("vibe-acp process failed:", error);
 			this.endRun(null, START_FAILED_MESSAGE);
@@ -258,7 +258,7 @@ class VibeProcess implements LiveProcess {
 	private async run(settings: RunSettings): Promise<void> {
 		let result: Record<string, unknown>;
 		try {
-			const { sessionId } = await openAcpSession(this.connection, this.turnDir);
+			const { sessionId } = await openAcpSession(this.connection, this.turnDir.cwd);
 			this.acpSessionId = sessionId;
 			await this.connection.request("session/set_config_option", { sessionId, configId: "model", value: settings.model });
 			if (settings.thinking) await this.connection.request("session/set_config_option", { sessionId, configId: "thinking", value: settings.thinking });
@@ -394,7 +394,7 @@ class VibeProcess implements LiveProcess {
 		this.backlog = [];
 		this.stopChild();
 		this.child.once("close", () => clearTimeout(this.killTimer));
-		Promise.all([this.bridge.close(), removeVibeTurnDir(this.turnDir)]).catch((error: unknown) => {
+		Promise.all([this.bridge.close(), removeVibeTurnDir(this.turnDir.dir)]).catch((error: unknown) => {
 			console.error("vibe-acp cleanup failed:", error);
 		});
 	}
@@ -419,7 +419,6 @@ function continueLiveProcess(turn: VibeTurn, owner: symbol, sessionId: string | 
 
 async function startProcess(
 	runVibe: RunVibe,
-	isTrusted: () => boolean,
 	turn: VibeTurn,
 	model: Model<Api>,
 	context: TranscriptContext,
@@ -429,8 +428,6 @@ async function startProcess(
 	thinking: string | undefined,
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
-	// Untrusted, Vibe would silently run its own product prompt instead of the tutor's.
-	if (!isTrusted()) { turn.fail(UNTRUSTED_MESSAGE, "error"); return; }
 	const input = toVibeInput(context.messages, model.input.includes("image"));
 	let vibeProcess: VibeProcess | undefined;
 	const bridge = await createVibeToolBridge(input.tools, input.images, {
@@ -438,14 +435,16 @@ async function startProcess(
 		onError: (error) => vibeProcess?.fail(error.message),
 		onCancel: (call) => vibeProcess?.cancelCall(call),
 	});
-	let turnDir: string;
+	let turnDir: VibeTurnDir;
+	let patchDir: string;
 	try {
+		patchDir = ensureVibePatch();
 		turnDir = await createVibeTurnDir(input.systemPrompt);
 	} catch (error) {
 		await bridge.close();
 		throw error;
 	}
-	const release = () => Promise.all([bridge.close(), removeVibeTurnDir(turnDir)]);
+	const release = () => Promise.all([bridge.close(), removeVibeTurnDir(turnDir.dir)]);
 	if (options?.signal?.aborted) {
 		turn.fail(ABORT_MESSAGE, "aborted");
 		await release();
@@ -454,8 +453,8 @@ async function startProcess(
 
 	let child: ChildProcessWithoutNullStreams | null;
 	try {
-		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames });
-		child = await runVibe({ cwd: turnDir, env, signal: options?.signal });
+		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, patchDir, promptFile: turnDir.promptFile });
+		child = await runVibe({ cwd: turnDir.cwd, env, signal: options?.signal });
 	} catch (error) {
 		await release();
 		throw error;
@@ -470,7 +469,13 @@ async function startProcess(
 	vibeProcess.start({ model: model.id, thinking, prompt: input.prompt }, options?.signal);
 }
 
-export function createMistralVibeStreamFunction(runVibe: RunVibe, isTrusted: () => boolean = () => isVibeWorkspaceTrusted()): StreamFunction<Api, SimpleStreamOptions> {
+/** The patch's own reason (one stderr line) when it stopped Vibe rather than let it run unpatched. */
+export function patchRefusalMessage(stderr: string): string {
+	const reason = /^LearnHarness Vibe patch: (.+)$/m.exec(stderr)?.[1]?.trim();
+	return `Mistral Vibe could not be prepared for LearnHarness${reason ? `: ${reason}` : ""}.`;
+}
+
+export function createMistralVibeStreamFunction(runVibe: RunVibe): StreamFunction<Api, SimpleStreamOptions> {
 	const owner = Symbol("mistral-vibe stream owner");
 	return (model, context, options) => {
 		const stream = createAssistantMessageEventStream();
@@ -480,7 +485,7 @@ export function createMistralVibeStreamFunction(runVibe: RunVibe, isTrusted: () 
 		const configuration = { request: configurationForReuse(model, context, thinking ?? "default") };
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
-		startProcess(runVibe, isTrusted, turn, model, context, options, owner, configuration, thinking).catch((error: unknown) => {
+		startProcess(runVibe, turn, model, context, options, owner, configuration, thinking).catch((error: unknown) => {
 			console.error("vibe-acp turn failed:", error);
 			turn.fail(options?.signal?.aborted ? ABORT_MESSAGE : error instanceof VibeLaunchError ? error.message : START_FAILED_MESSAGE, options?.signal?.aborted ? "aborted" : "error");
 		});

@@ -2,7 +2,7 @@
 /**
  * Stand-in for `vibe-acp` (and, with `--version`, for `vibe`): newline-delimited
  * JSON-RPC on stdio, like Vibe's ACP agent. Answers initialize, session/new,
- * session/set_config_option, _trust/decision and session/prompt; a prompt runs
+ * session/set_config_option and session/prompt; a prompt runs
  * FAKE_VIBE_SCENARIO, a JSON array of steps:
  *   { "say": "text", "id"?: "m1", "split"?: 2 }   agent_message_chunk(s), text split into `split` pieces
  *   { "think": "text", "id"?: "t1" }              agent_thought_chunk
@@ -17,10 +17,10 @@
  *   { "error": "message" }                        answer the prompt with a JSON-RPC error
  *   { "stop": "max_tokens", "usage"?: {...} }     the prompt result (default end_turn with USAGE)
  * FAKE_VIBE_MODELS lists the model option's values. FAKE_VIBE_RECORD receives the
- * cwd, the VIBE_* env, every request and the turn folder's prompt and agent files.
+ * cwd, the VIBE_*, PYTHON* and LH_* env, every request and the tutor's prompt
+ * (the file LH_VIBE_SYSTEM_PROMPT_FILE names, which the real patch would read).
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -41,10 +41,10 @@ function record() {
 	if (!process.env.FAKE_VIBE_RECORD) return;
 	writeFileSync(process.env.FAKE_VIBE_RECORD, JSON.stringify({
 		cwd: process.cwd(),
-		env: Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("VIBE_") || name === "LH_TEST_INJECTED")),
+		env: Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(VIBE_|PYTHON|LH_)/.test(name))),
 		requests,
-		prompt: read(join(process.cwd(), ".vibe", "prompts", "learnharness.md")),
-		agent: read(join(process.cwd(), ".vibe", "agents", "learnharness.toml")),
+		prompt: process.env.LH_VIBE_SYSTEM_PROMPT_FILE ? read(process.env.LH_VIBE_SYSTEM_PROMPT_FILE) : null,
+		cwdEntries: readdirSync(process.cwd()),
 	}));
 }
 
@@ -101,13 +101,6 @@ async function runPrompt(id) {
 	send({ id, result });
 }
 
-/** Writes the trust file the way Vibe's TOML writer does. */
-function trust(cwd) {
-	const file = join(process.env.VIBE_HOME ?? join(process.env.HOME, ".vibe"), "trusted_folders.toml");
-	const entries = (read(file) ?? "").match(/^ {4}".*",$/gm) ?? [];
-	writeFileSync(file, `trusted = [\n${[...entries, `    ${JSON.stringify(cwd)},`].join("\n")}\n]\nuntrusted = []\n`);
-}
-
 createInterface({ input: process.stdin }).on("line", (line) => {
 	const message = JSON.parse(line);
 	if (message.method === undefined) { answers.get(message.id)?.(message.result ?? {}); return; }
@@ -123,13 +116,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 	if (method === "session/set_config_option") {
 		if (params.configId === "model" && !models.includes(params.value)) return send({ id, error: { code: -32602, message: `Unknown model: ${params.value}` } });
 		return send({ id, result: { configOptions: [] } });
-	}
-	if (method === "_trust/decision") {
-		// Like Vibe: only a folder holding something it would load can be trusted.
-		if (!existsSync(join(params.cwd, ".vibe"))) return send({ id, error: { code: -32602, message: "No workspace trust decision is available" } });
-		if (process.env.FAKE_VIBE_TRUST_LOG) appendFileSync(process.env.FAKE_VIBE_TRUST_LOG, `${params.decision} ${params.cwd}\n`);
-		trust(params.cwd);
-		return send({ id, result: { trust_status: "trusted", details: null } });
 	}
 	if (method === "session/prompt") { void runPrompt(id); return; }
 	send({ id, error: { code: -32601, message: `unknown method ${method}` } });

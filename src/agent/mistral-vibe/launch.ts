@@ -2,10 +2,14 @@ import * as fs from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { acpBinaryFor, getVibeBinaryCandidates } from "./binary.ts";
+import { unsupportedVibeMessage } from "../../core/contracts/mistral-vibe.ts";
 import { MistralVibeError } from "./constants.ts";
 import { readVibeVersion, resolveVibeInstallation, type FindVibeBinaries, type ReadVibeVersion } from "./installation.ts";
 
 export class VibeLaunchError extends Error {}
+
+/** A version that never runs here (outdated or unsupported), as opposed to a failed check. */
+export class VibeVersionRefusedError extends VibeLaunchError {}
 
 export type RunVibeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
 /** Starts `vibe-acp`; null when Vibe is not installed. */
@@ -35,8 +39,9 @@ export function createVibeLauncher({
 		if (options.signal?.aborted) throw new VibeLaunchError("Request was aborted");
 		if (status.state === "not-found") return null;
 		if (status.state === "update-required") {
-			throw new VibeLaunchError(`Mistral Vibe ${status.version} requires an update. LearnHarness requires at least ${status.minimumVersion}; update Vibe outside LearnHarness.`);
+			throw new VibeVersionRefusedError(`Mistral Vibe ${status.version} requires an update. LearnHarness requires at least ${status.minimumVersion}; update Vibe outside LearnHarness.`);
 		}
+		if (status.state === "unsupported") throw new VibeVersionRefusedError(unsupportedVibeMessage(status.version ?? ""));
 		if (status.state !== "meets-minimum" || !binary) {
 			throw new VibeLaunchError("Mistral Vibe's version could not be checked. Check your installation outside LearnHarness and try again.");
 		}
