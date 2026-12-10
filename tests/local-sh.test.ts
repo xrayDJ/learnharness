@@ -195,6 +195,20 @@ describe("scripts/local.sh", () => {
 			assert.match(refused.out, /already exists and is not a link/);
 			assert.equal(lstatSync(path.join(real, "models", "model.gguf")).isSymbolicLink(), false);
 		});
+
+		it("leaves a model that is already a real file in models/ alone", async () => {
+			// The owner's workflow: put the model the app must use in its own
+			// folder, then rerun setup. That must not die or link onto itself.
+			const root = scratch();
+			const dir = path.join(root, "models");
+			mkdirSync(dir, { recursive: true });
+			const file = path.join(dir, "canary-1b-v2-Q4_K_M.gguf");
+			writeFileSync(file, "stub");
+			const { status, out } = await link(dir, file);
+			assert.equal(status, 0);
+			assert.match(out, /Already in the models folder/);
+			assert.equal(lstatSync(file).isSymbolicLink(), false, "no self-referential link");
+		});
 	});
 
 	it("setup refuses while the app is running", async () => {

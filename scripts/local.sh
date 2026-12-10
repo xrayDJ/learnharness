@@ -212,6 +212,12 @@ setup_runtime() {
 	fi
 }
 
+# Absolute path with symlinks resolved, portable to BSD `pwd` (macOS readlink
+# has no -f). Both ends exist wherever this is used.
+absolute_path() {
+	printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
+}
+
 # Link a validated model into models/ so the installed app's scan finds it.
 link_model() {
 	local file=$1 dir=$2 link
@@ -225,6 +231,12 @@ link_model() {
 		say "Replacing the existing link $link → $(readlink "$link")"
 		rm "$link"
 	elif [[ -e $link ]]; then
+		# The app owns this folder: a model already sitting there needs no link,
+		# and a self-referential one would be worse than none.
+		if [[ "$(absolute_path "$file")" == "$(absolute_path "$link")" ]]; then
+			say "Already in the models folder: $link"
+			return
+		fi
 		die "$link already exists and is not a link; rename one of them"
 	fi
 	ln -s "$file" "$link"
