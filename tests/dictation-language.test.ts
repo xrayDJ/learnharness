@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { DICTATION_LANGUAGES, dictationListenUrl, isDictationLanguage } from "../src/core/dictation.ts";
+import { BATCH_DICTATION_LANGUAGES, bridgeListenUrl, DICTATION_LANGUAGES, batchDictationLanguageHint, deepgramListenUrl, isDictationLanguage } from "../src/core/dictation.ts";
 import { sanitizeUserSettings } from "../src/core/settings.ts";
 import { resolveSettings } from "../src/core/settings-resolution.ts";
 import { parseDictationSettingsBody } from "../src/server/settings-body.ts";
@@ -23,9 +23,20 @@ describe("dictation language contract", () => {
 		assert.deepEqual(labels, [...labels].sort((a, b) => a.localeCompare(b, "en")));
 	});
 
-	it("only language varies in the streaming URL", () => {
+	it("only language varies in the streaming URL; all tuned parameters survive", () => {
 		for (const { code: language } of DICTATION_LANGUAGES) {
-			const url = new URL(dictationListenUrl(language));
+			const url = new URL(deepgramListenUrl(language));
+			assert.equal(url.origin + url.pathname, "wss://api.deepgram.com/v1/listen");
+			assert.deepEqual(Object.fromEntries(url.searchParams), {
+				model: "nova-3", encoding: "linear16", sample_rate: "16000", channels: "1",
+				smart_format: "true", punctuate: "true", endpointing: "300", language,
+			});
+		}
+	});
+
+	it("only language varies in the bridge URL", () => {
+		for (const { code: language } of DICTATION_LANGUAGES) {
+			const url = new URL(bridgeListenUrl(language));
 			assert.equal(url.protocol, "ws:");
 			assert.equal(url.host, "127.0.0.1:8765");
 			assert.equal(url.pathname, "/listen");
@@ -53,6 +64,31 @@ describe("dictation language contract", () => {
 			const record = sanitizeUserSettings({ version: 1, dictation, general: { autoUpdate: false } });
 			assert.equal(resolveSettings(record).dictation.language, "en");
 			assert.equal(record?.general?.autoUpdate, false);
+		}
+	});
+});
+
+describe("Batch language hint contract", () => {
+	it("offers only generic base-language hints and automatic detection", () => {
+		assert.deepEqual(BATCH_DICTATION_LANGUAGES[0], { code: "multi", label: "Automatic (detect language)" });
+		const hints = BATCH_DICTATION_LANGUAGES.slice(1);
+		assert.equal(new Set(hints.map(item => item.code)).size, hints.length);
+		assert.ok(hints.every(item => /^[a-z]{2}$/.test(item.code)));
+		assert.deepEqual(hints.find(item => item.code === "zh"), { code: "zh", label: "Chinese" });
+		assert.equal(batchDictationLanguageHint("multi"), undefined);
+		for (const { code } of DICTATION_LANGUAGES.slice(1)) {
+			const hint = batchDictationLanguageHint(code);
+			assert.equal(hint, code.split("-")[0]);
+			assert.ok(hints.some(item => item.code === hint), `saved locale ${code} maps to a displayed hint`);
+		}
+	});
+
+	it("resolving an engine switch never rewrites the persisted language alias", () => {
+		for (const engine of ["deepgram", "parakeet", "openai", "groq", "custom"] as const) {
+			const raw = { version: 1, dictation: { engine, language: "zh-HK" } };
+			const record = sanitizeUserSettings(raw);
+			assert.deepEqual(record, raw);
+			assert.equal(resolveSettings(record).dictation.language, "zh-HK");
 		}
 	});
 });

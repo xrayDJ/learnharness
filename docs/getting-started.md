@@ -15,7 +15,9 @@ Open **Settings → Providers** and configure a connection:
 
 Choose **Strong**, **Cheap**, and **Vision** models in Settings. There are no factory model selections. New sessions start with Strong; background roles use their assigned slots or role overrides. A model selected inside an existing session belongs to that session and does not change background-role choices.
 
-Optional web search supports Tavily, Brave, Exa, Firecrawl, and hosted Ollama search; configure a key for the engine you want to use. Research can still fetch known URLs without a search key. Dictation is local on this fork; see below.
+In the desktop setup dialog, a connected ChatGPT account can still have an unavailable model catalog. If setup reports that error, use **Retry** to reload the catalog once the connection recovers.
+
+Optional web search supports Tavily, Brave, Exa, Firecrawl, and hosted Ollama search; configure a key for the engine you want to use. Research can still fetch known URLs without a search key. Dictation has its own engine selection below.
 
 ## Start a session
 
@@ -27,13 +29,22 @@ Choose **Practice** for problems rather than a lesson. Start from selected graph
 
 Sessions are saved locally, including earlier messages when context is compacted. The [keyboard guide](keyboard.md) covers submission, focus, question controls, and cancellation.
 
+To save a readable transcript, right-click a teaching or practice session in the sidebar and choose **Export as Markdown**. The export includes recorded learner answers, thinking (including reading notes and practice working), offered and selected question options (and any written Other answer), self-reported confidence when available, and the correct options, explanations, or reference answers revealed after submission. Session and message times use the server's local time zone (your machine in the desktop app), with a numeric UTC offset and seconds precision. It does not include model reasoning, image attachments, or separate side-question conversations. Older sessions may not have all these fields. Review the transcript for private information before sharing it.
+
 ## Dictation
 
-1. Run `scripts/local.sh setup` (see the top of this page). Besides building and installing the app, it installs the transcribe-cpp speech runtime for your machine into the app's `runtimes` folder, and asks for a streaming speech model. Models are never downloaded: give the path to a GGUF and setup links it into the app's `models` folder, or put one there yourself. The app then starts the speech bridge on `ws://127.0.0.1:8765` by itself whenever it runs. There is no cloud transport and no key to add. `GET /api/dictation/status` on the app's server says whether dictation is available and, if not, why. `scripts/local.sh run` opens the app and `scripts/local.sh stop` quits it, the same as the menu. Advanced: a self-built transcribe.cpp runtime works only when the app is launched from a shell with `LH_STT_RUNTIME_DIR` exported. The runtime design is in [the implementation plan](local-stt-implementation-plan.md).
-2. Choose the language in **Settings → Providers → Dictation**. **Multilingual** supports automatic recognition and mixed-language speech.
-3. Use the microphone or **Mod+D** to start and stop. Recognized text lands in the focused field as you speak; review it before sending.
+Choose an engine under **Settings → Providers → Dictation**. Existing Deepgram setups continue to work without changing settings; otherwise choose an engine explicitly, even if you already have API keys for other services.
 
-Audio never leaves the machine: frames go to the loopback bridge and nowhere else. A bridge that is not running appears as a connection error on the dictation button rather than a key prompt.
+| Engine | Setup and audio processing |
+| --- | --- |
+| Deepgram | Add a [Deepgram API key](https://console.deepgram.com/) with the **Member role or higher** and choose a language. Audio streams directly from the browser to Deepgram using a [short-lived token](https://developers.deepgram.com/reference/auth/tokens/grant). A `403` while obtaining a token may mean the key's role is insufficient. |
+| Parakeet (on-device) | Click **Download** to install the [speech model](parakeet-model.md) (about 670 MB). No API key or bundled model; recognition runs on the machine running LearnHarness and automatically identifies one of 25 European languages. The model can be removed from the same settings. |
+| Local bridge (streaming) | Run `scripts/local.sh setup` (see the top of this page) to install the transcribe-cpp speech runtime into the app's `runtimes` folder and point it at a GGUF model, which setup links into `models/`; models are never downloaded. The app starts the bridge on `ws://127.0.0.1:8765` by itself. Audio never leaves the machine, and recognized words land in the field while you speak. `GET /api/dictation/status` says whether the bridge is available and, if not, why. Advanced: a self-built runtime works only when the app is launched with `LH_STT_RUNTIME_DIR` exported, and `LH_STT_BACKEND` selects the compute device. The runtime design is in [the implementation plan](local-stt-implementation-plan.md). |
+| Custom transcription server | Enter the full OpenAI-compatible API base URL (for example `http://localhost:8000/v1`), model name, and optional API key. LearnHarness sends audio to `<base URL>/audio/transcriptions`. Localhost is the machine running LearnHarness, not necessarily your browser's machine. Changing the base URL clears the transcription server key. |
+| OpenAI | Add an OpenAI API key or reuse your existing OpenAI model key. Audio is sent to OpenAI. |
+| Groq | Add a Groq API key or reuse your existing Groq model key. Choose a Whisper model. Audio is sent to Groq. |
+
+Use the microphone or **Mod+D** to start and stop. Review the text before sending. **Esc cancellation discards the pending transcript**; stop normally to keep it. Deepgram's language selector offers its supported regional choices and **Multilingual** recognition. OpenAI, Groq and custom servers receive a generic language hint (for example English rather than British English); **Automatic** sends no hint, and support depends on the model or server. The bridge maps your saved language onto what its GGUF model speaks and refuses one it cannot speak rather than silently substituting English. Switching engines retains your saved language choice. Parakeet selects its language automatically. Every engine except the local bridge delivers its transcript when you stop, with a ten-minute recording limit for the batch engines; the bridge commits text while you speak and decodes long recordings in chunks as they fill. The selected engine is checked before capture starts. No recording silently falls back to another engine. If transcription fails during a send, the send stops and the error and existing draft remain; already finalized words, from Deepgram or the bridge, are kept.
 
 ## Use local files in a session
 
@@ -46,6 +57,8 @@ File tools are read-only but have broad filesystem access under the server's use
 ## Extract into the graph
 
 For lessons, attach material to a session instead. Use the graph's **Extract files… → Files** or **Folder** picker for Markdown, plain text, or PDFs. This is a separate import flow, not the session's path attachments. Extract files accepts `.txt`, `.md`, `.markdown`, `.rst`, `.org`, `.adoc`, `.tex` and `.pdf` (any letter case); other extensions are turned away with a short message. Each supported file is uploaded for processing; folders organize imported sources.
+
+In **Chains**, use a folder row's **New subfolder** button to name a child folder. Press Enter to create it or Escape to cancel. Drag sources or folders into the hierarchy to reorganize them. These folders are shared with the session sidebar; they do not move your original files or duplicate graph nodes.
 
 - Files are limited to **25 MiB each**. Imports queue independently, with up to three files in flight.
 - Within the accepted extensions, PDFs are recognized by their `%PDF-` header. With a **Mistral API key** saved under Keys, the PDF's text comes from Mistral document OCR (whole document, model `mistral-ocr-latest`) — scanned and image-only pages are readable, equations may be reformatted, and the notice names the model. Without a key, or when the OCR call fails, pages are converted locally with pdfjs: image-only pages are skipped and counted, and the reason is reported. Check the import's notices either way; OCR text can be wrong.

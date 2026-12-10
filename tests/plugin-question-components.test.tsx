@@ -23,7 +23,7 @@ class Socket extends EventTarget {
 	constructor() { super(); Socket.all.push(this); }
 	send() {} close() { this.readyState = 3; }
 	open() { this.readyState = Socket.OPEN; this.dispatchEvent(new Event("open")); }
-	end() { this.close(); this.dispatchEvent(Object.assign(new Event("close"), { code: 1000 })); }
+	end(code = 1000) { this.close(); this.dispatchEvent(Object.assign(new Event("close"), { code })); }
 	final(text: string) { this.dispatchEvent(Object.assign(new Event("message"), { data: JSON.stringify({ type: "Results", is_final: true, channel: { alternatives: [{ transcript: text }] } }) })); }
 }
 class AudioGraph { state = "running"; destination = {}; audioWorklet = { addModule: async () => {} }; createMediaStreamSource() { return { connect() {}, disconnect() {} }; } }
@@ -41,7 +41,7 @@ async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmi
 	const previous = new Map<string, PropertyDescriptor | undefined>();
 	for (const [key, value] of Object.entries({ React, window: dom.window, document: dom.document, Node: dom.window.Node, HTMLElement: dom.window.HTMLElement, CustomEvent: dom.window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} },
 		navigator: { userAgent: "", platform: "", mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
-		fetch: async (url: string) => { assert.equal(url, "/api/settings"); return Response.json({ settings: { version: 1, dictation: { language: "en" } } }); },
+		fetch: async (url: string) => { if (url === "/api/stt/token") return Response.json({ token: "fake" }); assert.equal(url, "/api/settings"); return Response.json({ settings: { version: 1, dictation: { language: "en" } }, dictationEngine: "deepgram" }); },
 	})) { previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { configurable: true, writable: true, value }); }
 	restore = () => { for (const [key, descriptor] of previous) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete (globalThis as Record<string, unknown>)[key]; };
 	Socket.all = [];
@@ -54,11 +54,8 @@ async function fixture(options: { prepareSubmission?: PreparePluginQuestionSubmi
 		if (options.editorFails) throw new Error("PRIVATE_EDITOR_FAILURE");
 		const textarea = container.ownerDocument.createElement("textarea"); textarea.id = "plugin-editor"; container.append(textarea);
 		if (!options.deferPublication) props.onChange({ status: "ready", value: "  code\n" });
-		// Live delivery hands the editor ONE committed delta per call, so the
-		// fixture appends onto its own text exactly like a real editor.
-		let published = "";
 		const handle: PluginQuestionEditorHandle = { ...(options.handleKeyDown ? { handleKeyDown: options.handleKeyDown } : {}), update(value) { state.updates.push(value.active); }, focus() { textarea.focus(); }, dispose() { state.disposed++; },
-			...(options.append ? { async appendTranscript(text: string) { state.speech.push(text); await delivery.promise; published = published ? `${published} ${text}` : text; props.onChange({ status: "ready", value: `  code\n${published}` }); } } : {}) };
+			...(options.append ? { async appendTranscript(text: string) { state.speech.push(text); await delivery.promise; props.onChange({ status: "ready", value: `  code\n${text}` }); } } : {}) };
 		if (options.asyncMount) return mount.promise; return handle;
 	} } };
 	let dictation!: Dictation;
@@ -352,7 +349,7 @@ test("explicit answer-speech opt-in awaits final STT delivery before reading ref
 	await act(async () => { f.socket.open(); f.socket.final("first"); });
 	await f.commandSubmit(); assert.equal(f.dictation.phase, "stopping"); assert.equal(f.state.sent.length, 0);
 	await act(async () => { f.socket.final("tail"); f.socket.end(); });
-	assert.deepEqual(f.state.speech, ["first", "tail"]); assert.equal(f.state.sent.length, 0);
+	assert.deepEqual(f.state.speech, ["first tail"]); assert.equal(f.state.sent.length, 0);
 	await act(async () => { f.delivery.resolve(); });
 	assert.equal(f.state.sent.length, 1); const input = f.state.sent[0]!;
 	assert.equal(input.type, "plugin-question-answer"); if (input.type === "plugin-question-answer") { assert.equal(input.answer, "  code\nfirst tail"); assert.equal("thinking" in input, false); }
@@ -382,7 +379,7 @@ for (const reconciliation of ["syncing", "failed"] as const) test(`current answe
 	assert.equal(f.state.updates.at(-1), false); assert.equal(f.dictation.phase, "recording");
 	await act(async () => { f.dictation.stop(); });
 	await act(async () => { socket.final("tail"); socket.end(); });
-	assert.deepEqual(f.state.speech, ["first", "tail"], "read-only current owner still receives each final as it arrives");
+	assert.deepEqual(f.state.speech, ["first tail"], "read-only current owner still receives its already-captured final");
 	assert.equal(f.state.sent.length, 0);
 	await act(async () => { f.delivery.resolve(); });
 	const expected = "  code\nfirst tail";
@@ -390,7 +387,7 @@ for (const reconciliation of ["syncing", "failed"] as const) test(`current answe
 	await f.commandSubmit(); assert.equal(f.state.sent.length, 0, "canonical submission remains gated");
 	f.state.reconciliation = "ready"; f.state.ready = true; await f.render();
 	await act(async () => { await f.dictation.finish(); socket.end(); });
-	assert.deepEqual(f.state.speech, ["first", "tail"]); assert.deepEqual(f.draft.answer, { status: "ready", value: expected });
+	assert.deepEqual(f.state.speech, ["first tail"]); assert.deepEqual(f.draft.answer, { status: "ready", value: expected });
 	await f.commandSubmit(); const input = f.state.sent[0]!;
 	assert.equal(input.type, "plugin-question-answer"); if (input.type === "plugin-question-answer") assert.equal(input.answer, expected);
 	assert.equal(f.state.sent.length, 1); assert.equal(f.state.mounts, 1);
@@ -402,7 +399,7 @@ for (const reconciliation of ["syncing", "failed"] as const) test(`in-flight ans
 	await act(async () => { socket.open(); socket.final("first"); });
 	await f.commandSubmit();
 	await act(async () => { socket.final("tail"); socket.end(); });
-	assert.deepEqual(f.state.speech, ["first", "tail"]);
+	assert.deepEqual(f.state.speech, ["first tail"]);
 	assert.deepEqual(f.draft.answer, { status: "ready", value: "  code\n" }, "plugin publication is still awaiting its async delivery");
 	f.state.reconciliation = reconciliation; f.state.ready = false; await f.render();
 	assert.equal(f.state.available, true); assert.equal(f.state.disposed, 0); assert.equal(f.state.updates.at(-1), false);
@@ -412,7 +409,7 @@ for (const reconciliation of ["syncing", "failed"] as const) test(`in-flight ans
 	assert.equal(f.state.sent.length, 0, "the pending submit must not POST while canonical state is unknown");
 	f.state.reconciliation = "ready"; f.state.ready = true; await f.render();
 	await act(async () => { await f.dictation.finish(); });
-	assert.deepEqual(f.state.speech, ["first", "tail"]); assert.deepEqual(f.draft.answer, { status: "ready", value: expected });
+	assert.deepEqual(f.state.speech, ["first tail"]); assert.deepEqual(f.draft.answer, { status: "ready", value: expected });
 	await f.commandSubmit(); const input = f.state.sent[0]!;
 	assert.equal(input.type, "plugin-question-answer"); if (input.type === "plugin-question-answer") assert.equal(input.answer, expected);
 	assert.equal(f.state.sent.length, 1); assert.equal(f.state.mounts, 1);
@@ -460,7 +457,7 @@ for (const transition of [
 	const socket = f.socket;
 	await act(async () => { socket.open(); socket.final("first"); });
 	assert.equal(f.dictation.phase, "recording");
-	assert.equal(f.draft.thinking, "  existing thought first", "the active capture lands each final in the host draft as it arrives");
+	assert.equal(f.draft.thinking, "  existing thought", "the active capture still buffers its final");
 	Object.assign(f.state, transition); await f.render();
 	assert.equal(f.dictation.phase, "recording", "ordinary readiness changes do not revoke the host destination");
 	await act(async () => { f.dictation.stop(); });
@@ -479,7 +476,7 @@ for (const transition of [
 	assert.equal(f.state.sent.length, 1);
 });
 
-for (const change of ["question key", "reveal"] as const) test(`host-thinking capture keeps delivered text and drops later finals after ${change} changes its destination`, async () => {
+for (const change of ["question key", "reveal"] as const) test(`host-thinking capture is still discarded after ${change} changes its destination`, async () => {
 	const f = await fixture({ thinking: true }); f.draft.thinking = "keep this draft";
 	await act(async () => { f.dictation.toggle(); }); const socket = f.socket;
 	await act(async () => { socket.open(); socket.final("obsolete first"); });
@@ -489,7 +486,7 @@ for (const change of ["question key", "reveal"] as const) test(`host-thinking ca
 	await f.render();
 	assert.equal(f.dictation.phase, "idle"); assert.equal(f.dictation.active, false);
 	await act(async () => { socket.final("obsolete tail"); socket.end(); });
-	assert.equal(f.draft.thinking, "keep this draft obsolete first", "text delivered before the destination changed is not taken back");
+	assert.equal(f.draft.thinking, "keep this draft");
 	assert.deepEqual(f.state.fallback, []); assert.equal(f.state.sent.length, 0);
 });
 
@@ -598,16 +595,47 @@ test("late custom-presentation cleanup cannot erase a replacement slot", async (
 	assert.match(document.body.textContent ?? "", /new presentation/);
 });
 
-test("renderer replacement cancels an old capture without replaying its delivered speech into the new editor", async () => {
+test("renderer replacement cancels an old capture rather than delivering it to the new editor", async () => {
 	const f = await fixture({ append: true });
 	await act(async () => { f.dictation.toggle(); }); await act(async () => { f.socket.open(); f.socket.final("old editor speech"); });
 	const replacementSpeech: string[] = [];
 	f.replaceRegistration({ ...f.registration!, renderer: { ...f.registration!.renderer, mountAnswerEditor(_container, props) { props.onChange({ status: "ready", value: "new" }); return { update() {}, focus() {}, dispose() {}, appendTranscript(text) { replacementSpeech.push(text); } }; } } });
 	await f.render();
-	// The replacement cancels the old capture: finish() now settles the
-	// publication it already handed over before the run goes idle.
-	assert.equal(f.dictation.phase, "stopping"); assert.deepEqual(replacementSpeech, []); assert.deepEqual(f.state.speech, ["old editor speech"], "the old editor keeps what it was already handed"); assert.deepEqual(f.state.fallback, []);
-	await act(async () => { f.delivery.resolve(); });
-	assert.equal(f.dictation.active, false);
-	assert.deepEqual(replacementSpeech, []); assert.deepEqual(f.state.speech, ["old editor speech"], "the obsolete publication is dropped, never replayed into the new editor"); assert.deepEqual(f.state.fallback, []);
+	assert.equal(f.dictation.active, false); assert.deepEqual(replacementSpeech, []); assert.deepEqual(f.state.speech, []); assert.deepEqual(f.state.fallback, []);
+});
+
+test("failed speech aborts question reveal, retains reading and allows an explicit retry", async () => {
+	const f = await fixture({ check: true });
+	f.draft.readingThinking = "existing reading"; await f.render();
+	await act(async () => { f.dictation.toggle(); }); await act(async () => { f.socket.open(); });
+	const reveal = () => document.querySelector<HTMLElement>('[data-testid="teach-check-reveal"]')!;
+	await act(async () => { reveal().click(); }); assert.equal(f.dictation.phase, "stopping");
+	await act(async () => { f.socket.end(1006); });
+	assert.equal(f.state.reveal, true); assert.equal(f.draft.readingThinking, "existing reading");
+	assert.match(document.body.textContent ?? "", /Deepgram connection lost/);
+	await act(async () => { reveal().click(); }); assert.equal(f.state.reveal, false);
+});
+
+test("failed speech aborts plugin answer submission and releases its latch", async () => {
+	const f = await fixture({ thinking: true });
+	f.draft.thinking = "existing thinking"; await f.render();
+	await act(async () => { f.dictation.toggle(); }); await act(async () => { f.socket.open(); });
+	await f.commandSubmit(); assert.equal(f.dictation.phase, "stopping");
+	await act(async () => { f.socket.end(1006); });
+	assert.equal(f.state.sent.length, 0); assert.equal(f.draft.thinking, "existing thinking");
+	assert.match(document.body.textContent ?? "", /Deepgram connection lost/);
+	assert.equal(document.querySelector('button[type="submit"]')!.hasAttribute("disabled"), false);
+	await f.commandSubmit(); assert.equal(f.state.sent.length, 1);
+});
+
+test("failed speech aborts unavailable plugin dismissal and releases its latch", async () => {
+	const f = await fixture({ missing: true, thinking: true });
+	f.draft.thinking = "existing thinking"; await f.render();
+	await act(async () => { f.dictation.toggle(); }); await act(async () => { f.socket.open(); });
+	const dismiss = () => Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Dismiss question")!;
+	await act(async () => { dismiss().click(); }); assert.equal(f.dictation.phase, "stopping");
+	await act(async () => { f.socket.end(1006); });
+	assert.equal(f.state.dismissed, 0); assert.equal(f.draft.thinking, "existing thinking");
+	assert.match(document.body.textContent ?? "", /Deepgram connection lost/);
+	await act(async () => { dismiss().click(); }); assert.equal(f.state.dismissed, 1);
 });

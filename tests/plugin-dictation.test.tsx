@@ -62,8 +62,9 @@ async function fixture() {
 		WebSocket: Socket, AudioContext: AudioGraph, AudioWorkletNode: Worklet,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async (url: string) => {
+			if (url === "/api/stt/token") return Response.json({ token: "test-token" });
 			assert.equal(url, "/api/settings");
-			return Response.json({ settings: { version: 1, dictation: { language: "en" } } });
+			return Response.json({ settings: { version: 1, dictation: { language: "en" } }, dictationEngine: "deepgram" });
 		},
 	})) {
 		previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -132,7 +133,7 @@ test("mounted plugins never replace core insertion, question priority, or core f
 	assert.equal(finished, false);
 	await act(async () => { socket.final("tail"); socket.end(); await finish; });
 	assert.equal(finished, true);
-	assert.deepEqual(f.state.question, ["question file", "spoken answer", "tail"]);
+	assert.deepEqual(f.state.question, ["question file", "spoken answer tail"]);
 	assert.deepEqual(f.state.plugin, []);
 });
 
@@ -171,7 +172,7 @@ test("one shortcut activation goes to focused plugin; otherwise core fallback an
 	f.focus("core");
 	await f.event("cancel-dictation");
 	assert.equal(f.plugin.phase, "idle");
-	assert.deepEqual(f.state.plugin, ["discard me"], "cancel never takes back text that already landed");
+	assert.deepEqual(f.state.plugin, []);
 	await f.event("toggle-dictation");
 	assert.equal(f.core.phase, "connecting");
 	assert.equal(f.state.captures, 2);
@@ -236,7 +237,7 @@ test("a standalone plugin can own shortcuts without a core composer or primary t
 	assert.deepEqual(f.state.plugin, ["standalone words"]);
 });
 
-test("disposing a recorded plugin keeps delivered text and ignores stale socket events", async () => {
+test("disposing a recorded plugin discards buffered text and stale socket events", async () => {
 	const f = await fixture();
 	await act(async () => { f.plugin.toggle(); });
 	const socket = Socket.all[0]!;
@@ -244,7 +245,7 @@ test("disposing a recorded plugin keeps delivered text and ignores stale socket 
 	f.state.showPlugin = false;
 	await f.render();
 	await act(async () => { socket.final("late words"); socket.end(); });
-	assert.deepEqual(f.state.plugin, ["leaving page"], "dispose never takes back text that already landed");
+	assert.deepEqual(f.state.plugin, []);
 	assert.equal(isDictationActive(), false);
 	assert.equal(f.state.stops, 1);
 	assert.equal(Socket.all.length, 1);
@@ -337,7 +338,7 @@ for (const action of ["cancel", "dispose"] as const) {
 	}
 }
 
-test("core cancel before transcript delivery still resolves finish and keeps delivered speech", async () => {
+test("core cancel before transcript delivery still resolves finish and discards buffered speech", async () => {
 	const f = await fixture();
 	await act(async () => { f.core.toggle(); });
 	const socket = Socket.all[0]!;
@@ -349,7 +350,7 @@ test("core cancel before transcript delivery still resolves finish and keeps del
 		await finish;
 	});
 	assert.equal(finished, true);
-	assert.deepEqual(f.state.core, ["discard me"], "cancel never takes back text that already landed");
+	assert.deepEqual(f.state.core, []);
 	assert.equal(isDictationActive(), false);
 });
 
