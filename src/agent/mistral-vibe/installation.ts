@@ -16,7 +16,7 @@ export const readVibeVersion: ReadVibeVersion = (binary) => new Promise((resolve
 	}, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
 
-type InstallationStatus = Omit<MistralVibeStatus, "catalog" | "modelCount">;
+type InstallationStatus = Omit<MistralVibeStatus, "catalog" | "modelCount" | "trust">;
 
 export interface VibeInstallationResolution {
 	binary: string | null;
@@ -76,14 +76,19 @@ export async function resolveVibeInstallation(
 	return { binary: null, status: { state, version: null, minimumVersion } };
 }
 
-/** `refreshModels` re-asks Vibe which catalog models it runs (models.ts; injected to avoid an import cycle). */
-export async function inspectVibeInstallation(
-	refreshModels: () => Promise<{ catalog: VibeCatalog; models: unknown[] }>,
-	findBinary: FindVibeBinaries = getVibeBinaryCandidates,
-	readVersion: ReadVibeVersion = readVibeVersion,
-): Promise<MistralVibeStatus> {
+export type InspectVibeDeps = {
+	/** Re-asks Vibe which catalog models it runs (models.ts; injected to avoid an import cycle). */
+	refreshModels: () => Promise<{ catalog: VibeCatalog; models: unknown[] }>;
+	/** Trusts the workspace when it is not yet (Check again restores a removed entry); true when trusted. */
+	ensureTrust: () => Promise<boolean>;
+	findBinary?: FindVibeBinaries;
+	readVersion?: ReadVibeVersion;
+};
+
+export async function inspectVibeInstallation({ refreshModels, ensureTrust, findBinary = getVibeBinaryCandidates, readVersion = readVibeVersion }: InspectVibeDeps): Promise<MistralVibeStatus> {
 	const { status } = await resolveVibeInstallation(findBinary, readVersion);
-	// Only a usable install is asked which models it runs.
-	const { catalog, models } = status.state === "meets-minimum" ? await refreshModels() : { catalog: { state: "missing" as const }, models: [] };
-	return { ...status, catalog: catalog.state, modelCount: models.length };
+	// Only a usable install is asked which models it runs, or to trust the workspace.
+	if (status.state !== "meets-minimum") return { ...status, catalog: "missing", modelCount: 0, trust: "missing" };
+	const [{ catalog, models }, trusted] = await Promise.all([refreshModels(), ensureTrust()]);
+	return { ...status, catalog: catalog.state, modelCount: models.length, trust: trusted ? "trusted" : "missing" };
 }

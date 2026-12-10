@@ -20,8 +20,10 @@ import { VIBE_BRIDGE_SERVER_NAME, VIEW_IMAGE_TOOL } from "./constants.ts";
 const LOOPBACK_HOST = "127.0.0.1";
 const TOKEN_BYTES = 32;
 
-/** Seconds Vibe waits on one bridge call. A question tool holds its call until the learner answers;
- * this outlasts the live-process idle timeout so LearnHarness, not Vibe, gives up first. */
+/** Seconds Vibe's MCP client waits on one bridge call; it outlasts the live-process idle timeout.
+ * Question tools answer at once (the learner's answer comes in a later request), so this is a
+ * ceiling, not a wait. Vibe still cancels any call it makes from a `run_typescript` program (how
+ * it reaches every MCP tool) after its own fixed 60 s program budget. */
 export const VIBE_MCP_TOOL_TIMEOUT_SECONDS = 30 * 60;
 
 export type PendingToolCall = { id: string; name: string; arguments: JsonObject };

@@ -1,24 +1,35 @@
+import * as fs from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-import { getVibeBinaryCandidates } from "./binary.ts";
+import { acpBinaryFor, getVibeBinaryCandidates } from "./binary.ts";
+import { MistralVibeError } from "./constants.ts";
 import { readVibeVersion, resolveVibeInstallation, type FindVibeBinaries, type ReadVibeVersion } from "./installation.ts";
 
 export class VibeLaunchError extends Error {}
 
 export type RunVibeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
-export type RunVibe = (args: string[], options: RunVibeOptions) => ChildProcessWithoutNullStreams | null | Promise<ChildProcessWithoutNullStreams | null>;
+/** Starts `vibe-acp`; null when Vibe is not installed. */
+export type RunVibe = (options: RunVibeOptions) => ChildProcessWithoutNullStreams | null | Promise<ChildProcessWithoutNullStreams | null>;
+
+function isFile(filePath: string): boolean {
+	try { return fs.statSync(filePath).isFile(); } catch { return false; }
+}
 
 /** Injectable seams keep verification offline; production uses the installed CLI. */
 export function createVibeLauncher({
 	findBinary = getVibeBinaryCandidates,
 	readVersion = readVibeVersion,
 	spawnProcess = spawn,
+	acpBinary = (vibe: string) => acpBinaryFor(vibe),
+	acpExists = isFile,
 }: {
 	findBinary?: FindVibeBinaries;
 	readVersion?: ReadVibeVersion;
 	spawnProcess?: typeof spawn;
+	acpBinary?: (vibe: string) => string;
+	acpExists?: (path: string) => boolean;
 } = {}): RunVibe {
-	return async (args, options) => {
+	return async (options) => {
 		if (options.signal?.aborted) throw new VibeLaunchError("Request was aborted");
 		const { binary, status } = await resolveVibeInstallation(findBinary, readVersion, options.signal);
 		if (options.signal?.aborted) throw new VibeLaunchError("Request was aborted");
@@ -29,6 +40,10 @@ export function createVibeLauncher({
 		if (status.state !== "meets-minimum" || !binary) {
 			throw new VibeLaunchError("Mistral Vibe's version could not be checked. Check your installation outside LearnHarness and try again.");
 		}
-		return spawnProcess(binary, args, { cwd: options.cwd, env: options.env, stdio: "pipe", windowsHide: true });
+		const acp = acpBinary(binary);
+		if (!acpExists(acp)) throw new VibeLaunchError(`${MistralVibeError.AcpNotFound}. Reinstall Mistral Vibe outside LearnHarness.`);
+		return spawnProcess(acp, [], { cwd: options.cwd, env: options.env, stdio: "pipe", windowsHide: true });
 	};
 }
+
+export const runVibeAcp: RunVibe = createVibeLauncher();

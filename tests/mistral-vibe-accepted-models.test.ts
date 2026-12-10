@@ -2,26 +2,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AcceptedModels, parseAcceptedModels } from "../src/agent/mistral-vibe/accepted-models.ts";
+import { AcceptedModels } from "../src/agent/mistral-vibe/accepted-models.ts";
 import { parseVibeCatalog } from "../src/agent/mistral-vibe/catalog.ts";
 import { vibeAcceptedModels, vibeModels } from "../src/agent/mistral-vibe/models.ts";
 
 const NOW = 1_800_000_000;
-const exportOf = (message: string, outcome = "usage_error") => JSON.stringify({ outcome, error: { message, code: null }, usage: null });
 const catalogOf = (ids: string[], key = "file-v1") => ({
 	...parseVibeCatalog(JSON.stringify({ k: { stored_at_timestamp: NOW, payload: { models: ids.map((id) => ({
 		id, label: id, provider: null, max_context_length: 1000, parameters: { reasoning: ["none"] }, capabilities: { function_calling: true },
 	})) } } }), NOW),
 	key,
-});
-
-test("parses the names from Vibe's unknown-model refusal, and nothing else", () => {
-	assert.deepEqual(parseAcceptedModels(exportOf("Unknown model: __probe__. Available: deepseek-v4-1-flash-1017, ds-flash, mistral-large-4-0")),
-		["deepseek-v4-1-flash-1017", "ds-flash", "mistral-large-4-0"]);
-	assert.equal(parseAcceptedModels(exportOf("Unknown model: x. Available: a", "finished")), null);
-	assert.equal(parseAcceptedModels(exportOf("Unauthorized")), null);
-	assert.equal(parseAcceptedModels(exportOf("Unknown model: x. Available: ")), null);
-	assert.equal(parseAcceptedModels("{"), null);
 });
 
 test("until a probe succeeds every cached model is offered; then only Mistral-hosted names Vibe accepts", async (t) => {

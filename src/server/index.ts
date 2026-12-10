@@ -72,6 +72,7 @@ export { pluginProblemAvailabilityOf, type ProblemTypeResolver } from "./plugin-
 export { pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, preparePluginQuestionDismissal, type QuestionTypeResolver } from "./plugin-questions.ts";
 export { claudeCodeInstallationResponse } from "./claude-code.ts";
 export { mistralVibeInstallationResponse } from "./mistral-vibe.ts";
+export { syncMistralVibeTrust } from "./mistral-vibe-config.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";

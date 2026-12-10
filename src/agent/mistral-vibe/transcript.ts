@@ -3,16 +3,21 @@ import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/u
 
 import { VIEW_IMAGE_TOOL } from "./constants.ts";
 
+/** An ACP prompt content block. */
+export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
+
 export type VibeInput = {
 	systemPrompt: string;
 	tools: Tool[];
-	/** The whole headless prompt: Vibe takes text only. */
-	prompt: string;
-	/** Images the prompt refers to, numbered from 1, served by the adapter's view_image tool. */
+	/** The ACP prompt: the newest learner message's images inline, everything else as text. */
+	prompt: AcpPromptBlock[];
+	/** Older images the prompt refers to, numbered from 1, served by the adapter's view_image tool. */
 	images: ImageContent[];
 };
 
-/** Numbers every image in the transcript and renders a marker in its place. */
+type Part = string | ImageContent;
+
+/** Numbers every older image and renders a marker in its place. */
 class ImageTable {
 	readonly images: ImageContent[] = [];
 
@@ -26,50 +31,83 @@ class ImageTable {
 	}
 }
 
-function contentText(content: string | (TextContent | ImageContent)[], table: ImageTable): string {
-	if (typeof content === "string") return content;
-	return content.map((block) => block.type === "text" ? block.text : table.marker(block)).join("\n");
+/** One message's content as parts: inline images stay images, the rest become markers. */
+function contentParts(content: string | (TextContent | ImageContent)[], table: ImageTable, inline: boolean): Part[] {
+	if (typeof content === "string") return [content];
+	return content.map((block) => block.type === "text" ? block.text : inline ? block : table.marker(block));
 }
 
-function labelled(label: string, content: string | (TextContent | ImageContent)[], table: ImageTable): string {
-	const text = contentText(content, table);
-	return text ? `${label}\n${text}` : label;
+function labelled(label: string, parts: Part[]): Part[] {
+	return parts.length > 0 ? [`${label}\n`, ...parts] : [label];
 }
 
-function replayParts(message: Message, table: ImageTable): string[] {
+function replayParts(message: Message, table: ImageTable, inline: boolean): Part[][] {
 	switch (message.role) {
 		case "system":
 			return [];
 
 		case "user":
-			return [labelled("[user]", message.content, table)];
+			return [labelled("[user]", contentParts(message.content, table, inline))];
 
 		case "assistant":
 			return message.content.flatMap((block) => {
-				if (block.type === "text") return [`[assistant]\n${block.text}`];
-				if (block.type === "toolCall") return [`[tool call ${block.name}] ${JSON.stringify(block.arguments)}`];
+				if (block.type === "text") return [[`[assistant]\n${block.text}`]];
+				if (block.type === "toolCall") return [[`[tool call ${block.name}] ${JSON.stringify(block.arguments)}`]];
 				return [];
 			});
 
 		case "toolResult": {
 			const label = message.isError ? `[tool result ${message.toolName} error]` : `[tool result ${message.toolName}]`;
-			return [labelled(label, message.content, table)];
+			return [labelled(label, contentParts(message.content, table, false))];
 		}
 	}
 }
 
-/** A lone first user message goes unlabelled; any longer history is replayed as labelled text, like the Claude adapter. */
+/** Joins text with newlines within a message and blank lines between messages; images split the text. */
+function toBlocks(messages: Part[][]): AcpPromptBlock[] {
+	const blocks: AcpPromptBlock[] = [];
+	let text = "";
+	const flush = () => {
+		if (text) blocks.push({ type: "text", text });
+		text = "";
+	};
+	messages.forEach((parts, messageIndex) => {
+		if (messageIndex > 0) text += "\n\n";
+		let previousWasText = false;
+		for (const part of parts) {
+			if (typeof part === "string") {
+				// A label ends in its own newline; consecutive text blocks of one message join with one.
+				if (previousWasText && !text.endsWith("\n")) text += "\n";
+				text += part;
+				previousWasText = true;
+			} else {
+				flush();
+				blocks.push({ type: "image", mimeType: part.mimeType, data: part.data });
+				previousWasText = false;
+			}
+		}
+	});
+	flush();
+	return blocks;
+}
+
+/**
+ * A lone first user message goes unlabelled; any longer history is replayed as labelled
+ * text, like the Claude adapter. Only the newest learner message's images go inline; older
+ * ones become markers the model can open with view_image, so long chats do not resend them.
+ */
 export function toVibeInput(messages: Message[], canViewImages: boolean): VibeInput {
 	const conversation = messages.filter((message) => message.role !== "system");
 	const table = new ImageTable(canViewImages);
+	const newestUser = conversation.findLastIndex((message) => message.role === "user");
 	const [first] = conversation;
-	const prompt = conversation.length === 1 && first?.role === "user"
-		? contentText(first.content, table)
-		: conversation.flatMap((message) => replayParts(message, table)).join("\n\n");
+	const parts: Part[][] = conversation.length === 1 && first?.role === "user"
+		? [contentParts(first.content, table, canViewImages)]
+		: conversation.flatMap((message, index) => replayParts(message, table, canViewImages && index === newestUser));
 	return {
 		systemPrompt: getCurrentSystemPrompt(messages),
 		tools: getCurrentTools(messages),
-		prompt,
+		prompt: toBlocks(parts),
 		images: table.images,
 	};
 }

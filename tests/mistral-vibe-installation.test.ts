@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { resolveVibeBinaries } from "../src/agent/mistral-vibe/binary.ts";
+import { acpBinaryFor, resolveVibeBinaries } from "../src/agent/mistral-vibe/binary.ts";
 import { inspectVibeInstallation, parseVibeVersion, resolveVibeInstallation } from "../src/agent/mistral-vibe/installation.ts";
 import { createVibeLauncher, VibeLaunchError } from "../src/agent/mistral-vibe/launch.ts";
 
@@ -32,11 +32,25 @@ test("reports update-required for the newest outdated install, unchecked and not
 	assert.equal(missing.status.state, "not-found");
 });
 
-test("status adds the catalog state and model count", async () => {
-	const status = await inspectVibeInstallation(async () => ({ catalog: { state: "ready", models: [] }, models: [1, 2] }), () => ["/v"], async () => "vibe 3.2.2");
-	assert.deepEqual(status, { state: "meets-minimum", version: "3.2.2", minimumVersion: "3.2.2", catalog: "ready", modelCount: 2 });
-	const outdated = await inspectVibeInstallation(async () => assert.fail("an unusable install is never asked for models"), () => ["/v"], async () => "vibe 3.0.0");
-	assert.equal(outdated.modelCount, 0);
+test("status adds the catalog state, model count and workspace trust; an unusable install is never asked", async () => {
+	const status = await inspectVibeInstallation({
+		refreshModels: async () => ({ catalog: { state: "ready", models: [] }, models: [1, 2] }),
+		ensureTrust: async () => true,
+		findBinary: () => ["/v"], readVersion: async () => "vibe 3.2.2",
+	});
+	assert.deepEqual(status, { state: "meets-minimum", version: "3.2.2", minimumVersion: "3.2.2", catalog: "ready", modelCount: 2, trust: "trusted" });
+	const untrusted = await inspectVibeInstallation({
+		refreshModels: async () => ({ catalog: { state: "ready", models: [] }, models: [1] }),
+		ensureTrust: async () => false,
+		findBinary: () => ["/v"], readVersion: async () => "vibe 3.2.2",
+	});
+	assert.equal(untrusted.trust, "missing");
+	const outdated = await inspectVibeInstallation({
+		refreshModels: async () => assert.fail("an unusable install is never asked for models"),
+		ensureTrust: async () => assert.fail("nor to trust the workspace"),
+		findBinary: () => ["/v"], readVersion: async () => "vibe 3.0.0",
+	});
+	assert.deepEqual([outdated.modelCount, outdated.trust], [0, "missing"]);
 });
 
 test("discovery searches PATH, then uv/pipx/~/.local/bin and system dirs, without duplicates", () => {
@@ -56,12 +70,19 @@ test("discovery searches PATH, then uv/pipx/~/.local/bin and system dirs, withou
 	assert.deepEqual(windows, ["C:\\Users\\u\\.local\\bin\\vibe.exe"]);
 });
 
-test("the launcher refuses outdated or unverifiable installs and returns null when absent", async () => {
+test("the launcher refuses outdated or unverifiable installs, returns null when absent, and starts vibe-acp beside vibe", async () => {
 	const spawnProcess = (() => { throw new Error("must not spawn"); }) as never;
 	const options = { cwd: "/tmp", env: {} as NodeJS.ProcessEnv };
-	assert.equal(await createVibeLauncher({ findBinary: () => [], spawnProcess })([], options), null);
-	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "vibe 3.0.0", spawnProcess })([], options),
+	assert.equal(await createVibeLauncher({ findBinary: () => [], spawnProcess })(options), null);
+	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "vibe 3.0.0", spawnProcess })(options),
 		(error) => error instanceof VibeLaunchError && /3\.0\.0 requires an update/.test(error.message));
-	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "??", spawnProcess })([], options),
+	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/v"], readVersion: async () => "??", spawnProcess })(options),
 		(error) => error instanceof VibeLaunchError && /could not be checked/.test(error.message));
+	await assert.rejects(async () => createVibeLauncher({ findBinary: () => ["/bin/vibe"], readVersion: async () => "vibe 3.2.2", acpExists: () => false, spawnProcess })(options),
+		(error) => error instanceof VibeLaunchError && /vibe-acp not found/.test(error.message));
+	const spawned: unknown[] = [];
+	const fakeSpawn = ((command: string, args: string[], spawnOptions: { cwd: string }) => { spawned.push([command, args, spawnOptions.cwd]); return {}; }) as never;
+	await createVibeLauncher({ findBinary: () => ["/bin/vibe"], readVersion: async () => "vibe 3.2.2", acpExists: () => true, spawnProcess: fakeSpawn })(options);
+	assert.deepEqual(spawned, [["/bin/vibe-acp", [], "/tmp"]]);
+	assert.equal(acpBinaryFor("C:\\tools\\vibe.exe", "win32"), "C:\\tools\\vibe-acp.exe");
 });

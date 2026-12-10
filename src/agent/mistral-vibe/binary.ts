@@ -69,6 +69,16 @@ export function getVibeBinaryCandidates(): IterableIterator<string> {
 	return iterateVibeBinaries(getVibeLookup());
 }
 
+/** `vibe-acp`, installed beside `vibe` by every Vibe install method. */
+export function acpBinaryFor(vibeBinary: string, platform: NodeJS.Platform = process.platform): string {
+	const paths = platform === "win32" ? path.win32 : path.posix;
+	return paths.join(paths.dirname(vibeBinary), platform === "win32" ? "vibe-acp.exe" : "vibe-acp");
+}
+
+export function isAcpBinaryPresent(vibeBinary: string): boolean {
+	return isExecutableFile(acpBinaryFor(vibeBinary));
+}
+
 export function getVibeBinary(): string | null {
 	for (const candidate of getVibeBinaryCandidates()) return candidate;
 	return null;
