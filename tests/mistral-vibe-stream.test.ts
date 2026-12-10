@@ -27,6 +27,7 @@ const { createMistralVibeStreamFunction } = await import("../src/agent/mistral-v
 const { VibeLaunchError } = await import("../src/agent/mistral-vibe/launch.ts");
 const { MistralVibeError } = await import("../src/agent/mistral-vibe/constants.ts");
 const { vibeTurnsDir } = await import("../src/agent/mistral-vibe/turn-dir.ts");
+const { toVibeAffinityId } = await import("../src/agent/mistral-vibe/cli-config.ts");
 const { vibePatchDir, VIBE_PATCH_SOURCE } = await import("../src/agent/mistral-vibe/patch.ts");
 const { authEnvRecord } = await import("../src/core/auth-env.ts");
 type RunVibe = import("../src/agent/mistral-vibe/launch.ts").RunVibe;
@@ -121,6 +122,8 @@ test("the session runs patched, in an empty turn folder, with the tutor's prompt
 	assert.deepEqual(seen.cwdEntries, [], "Vibe's working folder is empty");
 	assert.equal(seen.prompt, "Teach well.", "the patch reads the tutor's prompt from the named file");
 	assert.equal(seen.env.LH_VIBE_TOOLS_ONLY, "1");
+	assert.equal(seen.env.VIBE_TEST_DISABLE_AUTO_TITLE, "1", "no hidden title call per turn");
+	assert.equal(seen.env.LH_VIBE_AFFINITY_ID, undefined, "no chat: Vibe keeps its own cache routing");
 	assert.equal(seen.env.PYTHONPATH, vibePatchDir(), "only the patch is on Vibe's PYTHONPATH");
 	assert.equal(readFileSync(join(vibePatchDir(), "sitecustomize.py"), "utf8"), VIBE_PATCH_SOURCE);
 	assert.deepEqual(JSON.parse(seen.env.VIBE_DISABLED_TOOLS!), ["todo", "unified_harness_scratchpad", "cron", "compact_context", "get_goal", "create_goal", "update_goal"]);
@@ -201,6 +204,8 @@ test("every image in the replayed history goes inline at its place; the bridge o
 	]);
 	assert.deepEqual(Object.keys(JSON.parse(seen.env.VIBE_TOOLS!) as object).filter((name) => name.startsWith("learnharness_")), ["learnharness_ask_learner"]);
 	assert.deepEqual(textOf(message), ["ask_learner"]);
+	assert.equal(seen.env.LH_VIBE_AFFINITY_ID, toVibeAffinityId("s"), "the chat's cache routing, a one-way hash of its id");
+	assert.match(seen.env.LH_VIBE_AFFINITY_ID!, /^[0-9a-f]{32}$/);
 });
 
 test("a lone message's images go inline and a text-only model gets an omission note instead", async (t) => {

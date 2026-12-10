@@ -54,6 +54,12 @@ class SessionOptions:
 class LocalHarnessOptions:
     session_options: SessionOptions
 `,
+	"mistralai_vibe_local_harness/vibe/__init__.py": "",
+	"mistralai_vibe_local_harness/vibe/_runtime_config.py": `
+class LocalRuntimeAdapterConfig:
+    def request_headers(self):
+        return {"X-Affinity": "vibe-session-id", "User-Agent": "vibe"}
+`,
 	"vibe/app_server/__init__.py": "",
 	"vibe/app_server/_runtime_resources.py": `
 class ModelConfigWriteParams:
@@ -81,13 +87,15 @@ const CAPABILITIES = {
 const SCRIPT = `
 import json, sys
 from mistralai_vibe_local_harness import _native, HarnessSession as root_level
-config = json.dumps({"settings": {"tools": ${JSON.stringify(TOOL_SETTINGS)}}, "capabilities": ${JSON.stringify(CAPABILITIES)}, "plugins": [{"capabilities": {"tool_groups": [], "skills": [{"name": "s"}]}}]})
+config = json.dumps({"settings": {"tools": ${JSON.stringify(TOOL_SETTINGS)}}, "capabilities": ${JSON.stringify(CAPABILITIES)}, "plugins": [{"path": "/tmp/vibe-session-logging-disabled-ab12cd/plugins/packages/b7/hash", "capabilities": {"tool_groups": [], "skills": [{"name": "s"}]}}, {"path": "/home/u/.vibe/plugin-data/mine", "capabilities": {"tool_groups": [], "skills": []}}]})
 session = _native.HarnessSession.create(config, "[]")
 _native.HarnessSession.restore(config, "{}")
 session.apply(json.dumps({"type": "reconfigure", "update": {"capabilities": {"tool_groups": [], "skills": [{"name": "late"}]}}}))
 from vibe.acp.agent import LocalHarnessOptions, SessionOptions
 from vibe.app_server._runtime_resources import ModelConfigWriteParams
+from mistralai_vibe_local_harness.vibe._runtime_config import LocalRuntimeAdapterConfig
 print(json.dumps({
+    "headers": LocalRuntimeAdapterConfig().request_headers(),
     "received": __import__("mistralai_vibe_local_harness._native", fromlist=["received"]).received,
     "same_class_at_package_level": root_level is _native.HarnessSession,
     "checkpoint": session.checkpoint(),
@@ -126,10 +134,11 @@ test("ensureVibePatch writes the source privately and rewrites a stale copy", { 
 
 test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, the tutor's prompt, session-only model picks", { skip }, (t) => {
 	const { run } = fixture(t);
-	const result = run({});
+	const result = run({ LH_VIBE_AFFINITY_ID: "chat-affinity" });
 	assert.equal(result.status, 0, result.stderr);
 	const output = JSON.parse(result.stdout) as {
-		received: [string, { settings?: { tools: Record<string, unknown> }; capabilities?: typeof CAPABILITIES; plugins?: { capabilities: { skills: unknown[] } }[]; update?: { capabilities: { skills: unknown[] } } }][];
+		headers: Record<string, string>;
+		received: [string, { settings?: { tools: Record<string, unknown> }; capabilities?: typeof CAPABILITIES; plugins?: { path: string; capabilities: { skills: unknown[] } }[]; update?: { capabilities: { skills: unknown[] } } }][];
 		same_class_at_package_level: boolean; checkpoint: string; system_prompt: string; write: Record<string, unknown>;
 	};
 	assert.deepEqual(output.received.map(([method]) => method), ["create", "restore", "apply"]);
@@ -148,11 +157,16 @@ test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, t
 	], "only LearnHarness's own MCP server becomes direct");
 	assert.deepEqual(created.capabilities!.skills, []);
 	assert.deepEqual(created.plugins![0]!.capabilities.skills, [], "plugin contexts carry no skills either");
+	assert.deepEqual(created.plugins!.map((plugin) => plugin.path), ["vibe-session-store/plugins/packages/b7/hash", "/home/u/.vibe/plugin-data/mine"],
+		"the throwaway store's random folder gets one fixed name, so the system prompt and its cache stay stable across turns; other paths stay");
 	assert.deepEqual(output.received[2]![1].update!.capabilities.skills, [], "nor do later reconfigurations");
 	assert.equal(output.same_class_at_package_level, true, "names imported before the patch ran are replaced too");
 	assert.equal(output.checkpoint, "checkpoint", "everything else reaches the native session unchanged");
 	assert.equal(output.system_prompt, "Teach well.");
 	assert.deepEqual(output.write, { session_id: "s", model_alias: "m", session_only: true });
+	assert.deepEqual(output.headers, { "User-Agent": "vibe", "x-affinity": "chat-affinity" }, "every turn of a chat routes with the chat's affinity");
+	const noChat = JSON.parse(run({}).stdout) as { headers: Record<string, string> };
+	assert.deepEqual(noChat.headers, { "X-Affinity": "vibe-session-id", "User-Agent": "vibe" }, "without a chat, Vibe keeps its own");
 });
 
 test("switched off, or in a Python that is not Vibe's, nothing changes", { skip }, (t) => {
@@ -182,4 +196,8 @@ test("fail-safe: inside Vibe, a missing prompt or a missing hook stops it with e
 	const changedWrite = runNoField({}, "import vibe.app_server._runtime_resources");
 	assert.equal(changedWrite.status, VIBE_PATCH_REFUSED_EXIT_CODE);
 	assert.match(changedWrite.stderr, /no ModelConfigWriteParams\.session_only/);
+	const { run: runNoHeaders } = fixture(t, { ...FAKE_VIBE, "mistralai_vibe_local_harness/vibe/_runtime_config.py": "class LocalRuntimeAdapterConfig: pass\n" });
+	const changedHeaders = runNoHeaders({}, "import mistralai_vibe_local_harness.vibe._runtime_config");
+	assert.equal(changedHeaders.status, VIBE_PATCH_REFUSED_EXIT_CODE);
+	assert.match(changedHeaders.stderr, /no LocalRuntimeAdapterConfig\.request_headers/);
 });

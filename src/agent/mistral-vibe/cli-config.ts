@@ -1,7 +1,9 @@
 import type { ThinkingLevel, Api, Model } from "@earendil-works/pi-ai";
 
 import { externalCliEnv } from "../../core/auth-env.ts";
-import { VIBE_PATCH_PROMPT_FILE, VIBE_PATCH_SWITCH } from "./patch.ts";
+import { createHash } from "node:crypto";
+
+import { VIBE_PATCH_AFFINITY, VIBE_PATCH_PROMPT_FILE, VIBE_PATCH_SWITCH } from "./patch.ts";
 
 /** Every Vibe built-in tool: the names in Vibe 3.2.2's config schema `tools` table, plus
  * the Core tools it omits there. The patch (patch.ts) keeps them from the model; each is
@@ -19,8 +21,13 @@ export const VIBE_BUILTIN_TOOLS = [
 const DROPPED_INHERITED = [
 	"VIBE_ENABLED_TOOLS", "VIBE_DISABLED_TOOLS", "VIBE_DEFAULT_AGENT", "VIBE_DEFAULT_APPROVAL_POLICY", "VIBE_ACTIVE_MODEL", "VIBE_SYSTEM_PROMPT_ID",
 	"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONSAFEPATH", "PYTHONNOUSERSITE", "PYTHONINSPECT",
-	VIBE_PATCH_SWITCH, VIBE_PATCH_PROMPT_FILE,
+	VIBE_PATCH_SWITCH, VIBE_PATCH_PROMPT_FILE, VIBE_PATCH_AFFINITY,
 ];
+
+/** A one-way, stable stand-in for a LearnHarness chat id: Mistral never sees the id itself. */
+export function toVibeAffinityId(sessionId: string): string {
+	return createHash("sha256").update(`learnharness-vibe-affinity:${sessionId}`).digest("hex").slice(0, 32);
+}
 
 /** Vibe's own tools that `VIBE_DISABLED_TOOLS` switches off (the patch handles the Core ones). */
 export const VIBE_DISABLED_EXTRAS = ["todo", "unified_harness_scratchpad", "cron", "compact_context", "get_goal", "create_goal", "update_goal"] as const;
@@ -66,7 +73,7 @@ export function toVibeServiceEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
  * the switch load the patch, which gives Vibe the tutor's prompt from `promptFile`.
  */
 export function toVibeEnv(
-	input: { mcpServersEnv: string; bridgePermissionNames: readonly string[]; patchDir: string; promptFile: string },
+	input: { mcpServersEnv: string; bridgePermissionNames: readonly string[]; patchDir: string; promptFile: string; sessionId?: string },
 	env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
 	return {
@@ -74,9 +81,13 @@ export function toVibeEnv(
 		VIBE_MCP_SERVERS: input.mcpServersEnv,
 		VIBE_TOOLS: JSON.stringify(toVibeToolPermissions(input.bridgePermissionNames)),
 		VIBE_DISABLED_TOOLS: JSON.stringify(VIBE_DISABLED_EXTRAS),
+		// No hidden second model call per turn to title a session LearnHarness never shows.
+		VIBE_TEST_DISABLE_AUTO_TITLE: "1",
 		PYTHONPATH: input.patchDir,
 		[VIBE_PATCH_SWITCH]: "1",
 		[VIBE_PATCH_PROMPT_FILE]: input.promptFile,
+		// Without a chat, Vibe keeps its own per-session affinity.
+		...(input.sessionId ? { [VIBE_PATCH_AFFINITY]: toVibeAffinityId(input.sessionId) } : {}),
 	};
 }
 

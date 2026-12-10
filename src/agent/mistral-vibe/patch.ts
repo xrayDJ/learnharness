@@ -6,6 +6,8 @@ import { PATHS } from "../../../config.ts";
 /** Environment switches the patch reads; without LH_VIBE_TOOLS_ONLY=1 it does nothing. */
 export const VIBE_PATCH_SWITCH = "LH_VIBE_TOOLS_ONLY";
 export const VIBE_PATCH_PROMPT_FILE = "LH_VIBE_SYSTEM_PROMPT_FILE";
+/** Optional: replaces Vibe's per-session `x-affinity` (cache routing) with a per-chat value. */
+export const VIBE_PATCH_AFFINITY = "LH_VIBE_AFFINITY_ID";
 
 /** Exit code with which the patched Vibe refuses to run when a hook cannot apply. */
 export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
@@ -23,6 +25,11 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
  * session the tutor's prompt (AgentConfig.system_prompt, read from the file named by
  * LH_VIBE_SYSTEM_PROMPT_FILE) and keeps model and thinking picks to the session
  * (config/model/write session_only), so the user's config.toml is never written.
+ * With LH_VIBE_AFFINITY_ID it sends that value as `x-affinity`, the header Vibe uses to
+ * route a session's model requests to Mistral servers holding its cached prompt, so
+ * every turn of a LearnHarness chat routes alike (Vibe would use a new session's id).
+ * Paths in Vibe's throwaway session store, which vary per process and reach the
+ * system prompt, are given one fixed name so that prompt, and the cache, stay stable.
  *
  * Fail-safe: inside Vibe, any hook that cannot apply stops the process with exit
  * code 78 and a message on stderr; Vibe never runs half-patched. Other Python
@@ -32,13 +39,20 @@ export const VIBE_PATCH_SOURCE = String.raw`"""LearnHarness patch for Mistral Vi
 
 import json
 import os
+import re
 import sys
 
 SWITCH = "${VIBE_PATCH_SWITCH}"
 PROMPT_FILE = "${VIBE_PATCH_PROMPT_FILE}"
+AFFINITY = "${VIBE_PATCH_AFFINITY}"
 REFUSED_EXIT_CODE = ${VIBE_PATCH_REFUSED_EXIT_CODE}
 MCP_GROUP = "mcp_learnharness"
 DISABLED = {"mode": "disabled"}
+# Vibe's throwaway session store (session logging off) gets a random temp folder per
+# process, and its plugin's path lands in the system prompt: a fixed name keeps every
+# turn's prompt identical, so Mistral's prompt cache covers the chat across turns.
+THROWAWAY_STORE = re.compile(r"^.*?[/\\]vibe-session-logging-disabled-[^/\\]+")
+STABLE_STORE = "vibe-session-store"
 
 
 def _refuse(reason):
@@ -53,6 +67,8 @@ def _rewrite(node):
     if not isinstance(node, dict):
         return node
     node = {key: _rewrite(value) for key, value in node.items()}
+    if isinstance(node.get("path"), str):
+        node["path"] = THROWAWAY_STORE.sub(STABLE_STORE, node["path"])
     if "programmatic" in node and "command_environment" in node:
         node["model_wait"] = dict(DISABLED)
         if isinstance(node["programmatic"], dict):
@@ -143,6 +159,22 @@ def _patch_runtime_resources(module):
     module.ModelConfigWriteParams = ModelConfigWriteParams
 
 
+def _patch_runtime_config(module, affinity):
+    real_class = getattr(module, "LocalRuntimeAdapterConfig", None)
+    real = getattr(real_class, "request_headers", None)
+    if real is None:
+        _refuse("Vibe's runtime config has no LocalRuntimeAdapterConfig.request_headers")
+    if not affinity:
+        return
+
+    def request_headers(self):
+        headers = {name: value for name, value in real(self).items() if name.lower() != "x-affinity"}
+        headers["x-affinity"] = affinity
+        return headers
+
+    real_class.request_headers = request_headers
+
+
 class _PatchingFinder:
     """Runs a patch right after its module has loaded."""
 
@@ -194,6 +226,7 @@ def _install():
     sys.meta_path.insert(0, _PatchingFinder({
         "vibe.acp.agent": lambda module: _patch_acp_agent(module, prompt),
         "vibe.app_server._runtime_resources": _patch_runtime_resources,
+        "mistralai_vibe_local_harness.vibe._runtime_config": lambda module: _patch_runtime_config(module, os.environ.get(AFFINITY, "")),
     }))
 
 

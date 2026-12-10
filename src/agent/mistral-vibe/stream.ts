@@ -453,7 +453,7 @@ async function startProcess(
 
 	let child: ChildProcessWithoutNullStreams | null;
 	try {
-		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, patchDir, promptFile: turnDir.promptFile });
+		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, patchDir, promptFile: turnDir.promptFile, sessionId: options?.sessionId });
 		child = await runVibe({ cwd: turnDir.cwd, env, signal: options?.signal });
 	} catch (error) {
 		await release();
