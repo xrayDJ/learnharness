@@ -79,14 +79,16 @@ export function bindingProbe(loader: ModelLoader, backend: string): ModelProbe {
 	};
 }
 
-/** Only a streaming ASR model can feed dictation's committed-delta protocol. */
-export function streamingAsr(facts: ModelFacts): boolean {
-	return facts.roles.includes("asr") && facts.streaming;
+/** Any ASR model dictates: a streaming one commits while recording, an offline
+ *  one is decoded in windows as they fill (see bridge.ts). `streaming` is a
+ *  decode-path fact, not an eligibility rule. */
+export function dictationAsr(facts: ModelFacts): boolean {
+	return facts.roles.includes("asr");
 }
 
 function describe(facts: ModelFacts): string {
 	const roles = facts.roles.length > 0 ? facts.roles.join(", ") : "none";
-	return `arch ${facts.arch} serves roles [${roles}] and streaming is ${facts.streaming ? "on" : "off"}; dictation needs a streaming ASR model`;
+	return `arch ${facts.arch} serves roles [${roles}] and streaming is ${facts.streaming ? "on" : "off"}; dictation needs an ASR model`;
 }
 
 export interface ListModelsOptions {
@@ -131,10 +133,12 @@ export interface SelectModelInput extends ListModelsOptions {
 }
 
 /**
- * Pick one dictation model: the override when given, else the first (sorted)
- * file that reports streaming ASR. Rejections are collected, never thrown — a
- * directory holding a VAD or offline model still yields a usable sentence for
- * the status route.
+ * Pick one dictation model: the override when given, else the first file that
+ * reports an `asr` role in name order — streaming or offline, deliberately with
+ * no preference between them (owner decision: a name change is the only thing
+ * that flips the pick, so `LH_STT_MODEL` is how you pin one). Rejections are
+ * collected, never thrown — a directory holding a VAD or an unusable model still
+ * yields a usable sentence for the status route.
  */
 export async function selectModel(input: SelectModelInput): Promise<ModelSelection> {
 	const exists = input.exists ?? fs.existsSync;
@@ -153,7 +157,7 @@ export async function selectModel(input: SelectModelInput): Promise<ModelSelecti
 		const sizeBytes = listSize(input, file);
 		try {
 			const facts = await input.probe(file);
-			if (!streamingAsr(facts)) {
+			if (!dictationAsr(facts)) {
 				return { model: null, fromOverride: true, rejections: [{ path: file, reason: describe(facts) }] };
 			}
 			return { model: { file: path.basename(file), path: file, sizeBytes, ...facts }, fromOverride: true, rejections };
@@ -174,7 +178,7 @@ export async function selectModel(input: SelectModelInput): Promise<ModelSelecti
 	for (const candidate of candidates) {
 		try {
 			const facts = await input.probe(candidate.path);
-			if (!streamingAsr(facts)) {
+			if (!dictationAsr(facts)) {
 				rejections.push({ path: candidate.path, reason: describe(facts) });
 				continue;
 			}

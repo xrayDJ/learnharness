@@ -550,11 +550,11 @@ test("a refused bridge language is named as an error and keeps spoken words", as
 test("an unavailable bridge fails setup before the microphone opens", async () => {
 	const f = await fixture("pl");
 	f.state.record.dictation = { engine: "bridge", language: "pl" };
-	f.state.bridgeError = "no streaming ASR model in /home/leo/.config/LearnHarness/models";
+	f.state.bridgeError = "no ASR model in /home/leo/.config/LearnHarness/models";
 	await f.mount();
 	await act(async () => { f.dictation.toggle(); });
 	assert.equal(f.state.captures, 0, "no microphone without a usable bridge");
 	assert.equal(Socket.all.length, 0);
-	assert.match(f.dictation.error!, /no streaming ASR model/);
+	assert.match(f.dictation.error!, /no ASR model/);
 	assert.equal(f.dictation.phase, "idle");
 });

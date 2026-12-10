@@ -42,25 +42,44 @@ function makeStream() {
 	};
 }
 
+/** Offline decode: one text per clip, naming the samples and language it saw so
+ *  the test can prove windowing (no gaps/overlap, under the model's limit). */
+function makeOfflineSession() {
+	let runs = 0;
+	return {
+		async run(pcm, options) {
+			runs += 1;
+			if (process.env.LH_STT_STUB_OFFLINE_FAIL_AT === String(runs)) throw new Error("simulated offline decode failure");
+			return { text: `window${runs}-${pcm.length}-${options?.language ?? "none"}`, truncated: false, aborted: false };
+		},
+		// Small window so a test does not have to push 30 s of audio.
+		limits: { effectiveMaxAudioMs: 2_000 },
+		dispose() {},
+	};
+}
+
 function makeModel(file) {
+	const streaming = !file.includes("offline");
 	return {
 		arch: "parakeet",
 		variant: file.includes("nemotron") ? "nemotron-3.5-asr-streaming-0.6b" : "tdt-0.6b-v3",
 		roles: ["asr"],
 		capabilities: {
 			// A name containing "offline" reports a non-streaming model.
-			supportsStreaming: !file.includes("offline"),
+			supportsStreaming: streaming,
 			nativeSampleRate: 16_000,
 			// Deliberately narrower than the app's 105 codes, like a real model.
-			languages: ["en-US", "it-IT"],
+			languages: file.includes("nolang") ? [] : ["en-US", "it-IT"],
 		},
 		backend: "CPU",
 		device: { name: "CPU", description: "stub device" },
 		createSession() {
+			if (!streaming) return makeOfflineSession();
 			return {
 				async stream() {
 					return makeStream();
 				},
+				limits: { effectiveMaxAudioMs: 30_000 },
 				dispose() {},
 			};
 		},

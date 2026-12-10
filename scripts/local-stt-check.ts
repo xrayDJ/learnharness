@@ -15,7 +15,7 @@
  */
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { bindingProbe, listModels, streamingAsr, type ModelLoader } from "../src/server/stt/models.ts";
+import { bindingProbe, dictationAsr, listModels, type ModelLoader } from "../src/server/stt/models.ts";
 import { modelsDir, resolveRuntime, type SttRuntimePlan } from "../src/server/stt/runtime.ts";
 
 type Json = Record<string, unknown>;
@@ -92,10 +92,10 @@ async function main(): Promise<void> {
 		const file = path.resolve(target);
 		try {
 			const facts = await probe(file);
-			if (!streamingAsr(facts)) {
-				print({ ok: false, path: file, ...facts, reason: `arch ${facts.arch} is not a streaming ASR model` });
+			if (!dictationAsr(facts)) {
+				print({ ok: false, path: file, ...facts, reason: `arch ${facts.arch} does not serve the asr role` });
 			}
-			print({ ok: true, path: file, ...facts });
+			print({ ok: true, path: file, mode: facts.streaming ? "streaming" : "offline", ...facts });
 		} catch (error) {
 			print({ ok: false, path: file, reason: reason(error) });
 		}
@@ -107,8 +107,8 @@ async function main(): Promise<void> {
 	for (const candidate of listModels(dir)) {
 		try {
 			const facts = await probe(candidate.path);
-			if (streamingAsr(facts)) models.push({ ...candidate, ...facts });
-			else rejections.push({ path: candidate.path, reason: `arch ${facts.arch} is not a streaming ASR model` });
+			if (dictationAsr(facts)) models.push({ ...candidate, ...facts, mode: facts.streaming ? "streaming" : "offline" });
+			else rejections.push({ path: candidate.path, reason: `arch ${facts.arch} does not serve the asr role` });
 		} catch (error) {
 			rejections.push({ path: candidate.path, reason: reason(error) });
 		}

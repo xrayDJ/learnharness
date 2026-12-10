@@ -104,8 +104,10 @@ existing dictation toggle needs.
 
 Focused tests with a fake release/npm endpoint: provider resolution per
 platform, digest mismatch rejection and cleanup, offline refusal, model
-validation rejecting a non-streaming GGUF, and streaming deltas reaching the
-target input in order. A supervisor test kills the child mid-stream and asserts
+validation accepting any ASR GGUF whether or not it streams (superseded the
+streaming-only rule: a non-streaming model is decoded in windows, see
+[the runtime plan](local-stt-implementation-plan.md)), and streaming deltas
+reaching the target input in order. A supervisor test kills the child mid-stream and asserts
 the grounded error line, a clean respawn, and no duplicated committed text; a
 gate test covers an old Windows redistributable and an ABI-hash mismatch.
 Exercise the real 0.5.2 provider on this machine with the existing Nemotron

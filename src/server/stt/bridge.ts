@@ -2,7 +2,7 @@
  * The supervised dictation bridge (child process).
  *
  * Owns everything native: imports the transcribe-cpp binding from the runtime
- * prefix, loads one streaming ASR model, and speaks the loopback WebSocket the
+ * prefix, loads one ASR model, and speaks the loopback WebSocket the
  * renderer already consumes (`ws://127.0.0.1:8765/listen?language=…`). The Next
  * server only spawns and watches this process, so a `SIGSEGV` in ggml costs one
  * respawn instead of the app.
@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import type { Socket } from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
@@ -65,6 +66,10 @@ interface TranscribeModelHandle {
 
 interface TranscribeSession {
 	stream(options: { commitPolicy: "stable_prefix"; language: string }): Promise<TranscribeStream>;
+	/** Offline decode of one clip: the path for a model without streaming. */
+	run(pcm: Float32Array, options: { language?: string }): Promise<{ text: string; truncated: boolean }>;
+	/** `effectiveMaxAudioMs` bounds one offline clip; the bridge windows below it. */
+	readonly limits: { effectiveMaxAudioMs: number };
 	dispose(): void;
 }
 
@@ -179,13 +184,57 @@ function int16ToFloat32(pcm: Buffer): Float32Array {
 	return out;
 }
 
+/* Offline decode policy, shared with the managed Parakeet worker: never send a
+ * clip the model cannot take, never decode silence, and never cut a word at a
+ * window edge (`splitAtQuietPoints` picks the quietest frame near it). */
+const MAX_OFFLINE_SECONDS = 30;
+const MIN_OFFLINE_SECONDS = 0.3;
+const MIN_PEAK = 0.01;
+
+/** Upstream's splitter is plain CJS shared with the sherpa worker; reusing it
+ *  keeps one cut policy instead of a second implementation here. */
+const require = createRequire(import.meta.url);
+const { splitAtQuietPoints } = require("../local-stt/split.cjs") as {
+	splitAtQuietPoints(samples: Float32Array, sampleRate: number, maxSeconds?: number): Array<[number, number]>;
+};
+
+/** Offline decode skips clips shorter than the model's minimum or silent. */
+function audible(samples: Float32Array): boolean {
+	if (samples.length < MIN_OFFLINE_SECONDS * SAMPLE_RATE) return false;
+	for (const sample of samples) if (Math.abs(sample) >= MIN_PEAK) return true;
+	return false;
+}
+
+/** One contiguous window from the buffered chunks. */
+function joinAudio(chunks: readonly Float32Array[], samples: number): Float32Array {
+	const out = new Float32Array(samples);
+	let at = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, at);
+		at += chunk.length;
+	}
+	return out;
+}
+
 interface Session {
 	socket: Duplex;
 	model: TranscribeModelHandle;
 	talk: TranscribeSession | null;
 	stream: TranscribeStream | null;
+	/** False when the model reports no streaming support: decode in windows. */
+	streaming: boolean;
 	language: string;
+	/** Language passed to an offline decode, or null when the model advertises
+	 *  none. Probed 2026-12-10 against parakeet-tdt-0.6b-v3 Q8: `run()` rejects a
+	 *  seeded locale it never advertised with UnsupportedRequest/"unsupported
+	 *  language", so a model with no language list is asked for its default. */
+	modelLanguage: string | null;
 	pcm: Buffer;
+	/** Buffered mono float32 chunks for the offline window decode. */
+	audio: Float32Array[];
+	audioSamples: number;
+	/** Window length in samples, below the model's own clip limit. */
+	windowSamples: number;
 	pending: string;
 	committed: string;
 	queue: Promise<void>;
@@ -217,7 +266,7 @@ async function run(): Promise<void> {
 			type: "error",
 			fatal: true,
 			reason: selection.rejections.map((item) => `${item.path}: ${item.reason}`).join("; ") ||
-				`no streaming ASR model in ${plan.modelsDir}`,
+				`no ASR model in ${plan.modelsDir}`,
 		});
 		process.exit(EXIT_CONFIG);
 	}
@@ -265,11 +314,47 @@ async function run(): Promise<void> {
 		}
 	};
 
+	/** Offline decode of one clip, published as one complete delta. The
+	 *  committed-prefix framer is a streaming concern: a finished clip's text
+	 *  needs no word-boundary hold, so it goes out whole. */
+	const decode = (session: Session, pcm: Float32Array): void => {
+		if (!audible(pcm)) return;
+		session.queue = session.queue.then(async () => {
+			if (session.closed || !session.talk) return;
+			const result = await session.talk.run(pcm, session.modelLanguage ? { language: session.modelLanguage } : {});
+			const text = result.text.trim();
+			if (!text) return;
+			session.committed = session.committed ? `${session.committed} ${text}` : text;
+			sendResult(session, text);
+		}).catch((error: unknown) => fail(session, error));
+	};
+
+	/** Cut finished windows out of the buffer while it exceeds one window,
+	 *  keeping the trailing range so a word cut at the edge is decoded next. */
+	const dispatchWindows = (session: Session): void => {
+		while (session.audioSamples > session.windowSamples) {
+			const joined = joinAudio(session.audio, session.audioSamples);
+			const ranges = splitAtQuietPoints(joined, SAMPLE_RATE, session.windowSamples / SAMPLE_RATE);
+			if (ranges.length < 2) break;
+			for (const [start, end] of ranges.slice(0, -1)) decode(session, joined.slice(start, end));
+			const keep = ranges[ranges.length - 1]!;
+			const tail = joined.slice(keep[0], keep[1]);
+			session.audio = tail.length > 0 ? [tail] : [];
+			session.audioSamples = tail.length;
+		}
+	};
+
 	const pump = (session: Session): void => {
 		while (session.pcm.length >= CHUNK_SAMPLES * 2) {
 			const slice = session.pcm.subarray(0, CHUNK_SAMPLES * 2);
 			session.pcm = session.pcm.subarray(CHUNK_SAMPLES * 2);
 			const chunk = int16ToFloat32(slice);
+			if (!session.streaming) {
+				session.audio.push(chunk);
+				session.audioSamples += chunk.length;
+				dispatchWindows(session);
+				continue;
+			}
 			session.queue = session.queue.then(async () => {
 				if (session.closed || !session.stream) return;
 				await session.stream.feed(chunk);
@@ -282,6 +367,11 @@ async function run(): Promise<void> {
 		if (session.pcm.length < 2) return;
 		const chunk = int16ToFloat32(session.pcm);
 		session.pcm = Buffer.alloc(0);
+		if (!session.streaming) {
+			session.audio.push(chunk);
+			session.audioSamples += chunk.length;
+			return;
+		}
 		session.queue = session.queue.then(async () => {
 			if (session.closed || !session.stream) return;
 			await session.stream.feed(chunk);
@@ -291,6 +381,20 @@ async function run(): Promise<void> {
 
 	const finish = (session: Session): void => {
 		flushAudio(session);
+		if (!session.streaming) {
+			// The decode is queued, so the close below lands after its delta.
+			if (session.audioSamples > 0) decode(session, joinAudio(session.audio, session.audioSamples));
+			session.audio = [];
+			session.audioSamples = 0;
+			session.queue = session.queue.then(async () => {
+				if (session.closed) return;
+				const rest = session.pending.trim();
+				session.pending = "";
+				if (rest) sendResult(session, rest);
+				settle(session, 1000);
+			}).catch((error: unknown) => fail(session, error));
+			return;
+		}
 		session.queue = session.queue.then(async () => {
 			if (session.closed || !session.stream) return;
 			await session.stream.finalize();
@@ -351,13 +455,25 @@ async function run(): Promise<void> {
 		}
 		const language = locale.language;
 
+		const talk = model.createSession();
+		// `effectiveMaxAudioMs` is the model's clip limit (0 = not advertised, as
+		// both probed ggufs report); never exceed it, and never exceed the shared
+		// 30 s policy even when the model allows more.
+		const maxClipMs = talk.limits.effectiveMaxAudioMs > 0 ? talk.limits.effectiveMaxAudioMs : MAX_OFFLINE_SECONDS * 1000;
+		const windowSamples = Math.max(CHUNK_SAMPLES, Math.floor(Math.min(MAX_OFFLINE_SECONDS * 1000, maxClipMs) * SAMPLE_RATE / 1000));
+
 		const session: Session = {
 			socket,
 			model,
-			talk: model.createSession(),
+			talk,
 			stream: null,
+			streaming: model.capabilities.supportsStreaming,
 			language,
+			modelLanguage: (model.capabilities.languages ?? []).length > 0 ? language : null,
 			pcm: Buffer.alloc(0),
+			audio: [],
+			audioSamples: 0,
+			windowSamples,
 			pending: "",
 			committed: "",
 			queue: Promise.resolve(),
@@ -366,14 +482,16 @@ async function run(): Promise<void> {
 			fragmentOpcode: 0,
 		};
 		active = session;
-		emit({ type: "session", phase: "start", language });
+		emit({ type: "session", phase: "start", language, streaming: session.streaming });
 
-		session.queue = session.talk!.stream({ commitPolicy: "stable_prefix", language })
-			.then((stream) => {
-				session.stream = stream;
-				pump(session);
-			})
+		if (session.streaming) {
+			session.queue = talk.stream({ commitPolicy: "stable_prefix", language })
+				.then((stream) => {
+					session.stream = stream;
+					pump(session);
+				})
 			.catch((error: unknown) => fail(session, error));
+		}
 
 		let buffer = Buffer.alloc(0);
 		socket.on("data", (incoming: Buffer) => {
@@ -447,7 +565,9 @@ async function run(): Promise<void> {
 					if (message.type === "CloseStream") finish(session);
 				} else {
 					session.pcm = Buffer.concat([session.pcm, data]);
-					if (session.stream) pump(session);
+					// A streaming model buffers in `pcm` until its stream opens; an
+					// offline one buffers into windows and never has a stream.
+					if (!session.streaming || session.stream) pump(session);
 				}
 			}
 		});

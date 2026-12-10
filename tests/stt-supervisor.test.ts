@@ -149,7 +149,7 @@ describe("dictation supervisor", () => {
 		assert.equal(run.supervisor.lastExit?.code, 2);
 		const status = run.supervisor.status();
 		assert.equal(status.available, false);
-		assert.match(String(status.error), /no streaming ASR model/);
+		assert.match(String(status.error), /no ASR model/);
 		// Well past the first backoff step: past it, still nothing.
 		await delay(700);
 		assert.equal(run.supervisor.spawnCount, 1);
@@ -181,7 +181,7 @@ describe("dictation supervisor", () => {
 		assert.equal(status.device?.name, "Fake GPU");
 		assert.deepEqual(status.rejections, [{
 			path: "/models/silero-vad.gguf",
-			reason: "arch silero_vad serves roles [vad] and streaming is off; dictation needs a streaming ASR model",
+			reason: "arch silero_vad serves roles [vad] and streaming is off; dictation needs an ASR model",
 		}]);
 		assert.deepEqual(status.languageRefused, { language: "af", reason: "the model does not advertise language af" });
 		assert.match(String(status.fault?.reason), /native feed failed/);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { listModels, selectModel, streamingAsr, type ModelFacts } from "../src/server/stt/models.ts";
+import { dictationAsr, listModels, selectModel, type ModelFacts } from "../src/server/stt/models.ts";
 
 const DIR = "/home/learner/.config/LearnHarness/models";
 
@@ -46,14 +46,14 @@ describe("dictation model discovery", () => {
 		assert.deepEqual(models.map((model) => model.file), ["real.gguf"]);
 	});
 
-	it("treats only streaming ASR as dictation-capable", () => {
-		assert.equal(streamingAsr(facts()), true);
-		assert.equal(streamingAsr(facts({ streaming: false })), false);
-		assert.equal(streamingAsr(facts({ roles: ["vad"] })), false);
-		assert.equal(streamingAsr(facts({ roles: [] })), false);
+	it("treats any ASR model as dictation-capable, streaming or not", () => {
+		assert.equal(dictationAsr(facts()), true);
+		assert.equal(dictationAsr(facts({ streaming: false })), true);
+		assert.equal(dictationAsr(facts({ roles: ["vad"] })), false);
+		assert.equal(dictationAsr(facts({ roles: [] })), false);
 	});
 
-	it("picks the first streaming ASR model and explains the ones it skipped", async () => {
+	it("picks the first ASR model in name order, offline or streaming", async () => {
 		const probed: string[] = [];
 		const result = await selectModel({
 			dir: DIR,
@@ -61,18 +61,16 @@ describe("dictation model discovery", () => {
 			probe: async (file) => {
 				probed.push(path.basename(file));
 				if (file.endsWith("a-offline.gguf")) return facts({ arch: "canary", streaming: false });
-				if (file.endsWith("b-vad.gguf")) throw Object.assign(new Error("model does not serve the requested role"), { name: "UnsupportedRole" });
 				return facts({ variant: path.basename(file, ".gguf") });
 			},
 		});
 		assert.equal(result.fromOverride, false);
-		assert.equal(result.model?.file, "c-streaming.gguf");
-		assert.equal(result.model?.variant, "c-streaming");
-		// Discovery stops at the first usable model — later files are not probed.
-		assert.deepEqual(probed, ["a-offline.gguf", "b-vad.gguf", "c-streaming.gguf"]);
-		assert.equal(result.rejections.length, 2);
-		assert.match(result.rejections[0]?.reason ?? "", /arch canary serves roles \[asr\] and streaming is off/);
-		assert.match(result.rejections[1]?.reason ?? "", /^UnsupportedRole: model does not serve the requested role$/);
+		// Name order decides; a streaming model no longer outranks an offline one.
+		assert.equal(result.model?.file, "a-offline.gguf");
+		assert.equal(result.model?.streaming, false);
+		assert.equal(result.model?.arch, "canary");
+		assert.deepEqual(probed, ["a-offline.gguf"], "discovery stops at the first usable model");
+		assert.equal(result.rejections.length, 0);
 	});
 
 	it("keeps scanning past a file the library refuses to load", async () => {
@@ -121,24 +119,36 @@ describe("dictation model discovery", () => {
 		assert.equal(missing.model, null);
 		assert.match(missing.rejections[0]?.reason ?? "", /LH_STT_MODEL points at a file that does not exist/);
 
-		const notStreaming = await selectModel({
+		// An offline ASR model is a valid override now; only a non-ASR role is refused.
+		const offline = await selectModel({
+			dir: DIR,
+			override,
+			exists: () => true,
+			...dirOf({}),
+			probe: async () => facts({ arch: "canary", streaming: false }),
+		});
+		assert.equal(offline.model?.path, override);
+		assert.equal(offline.model?.streaming, false);
+
+		const notAsr = await selectModel({
 			dir: DIR,
 			override,
 			exists: () => true,
 			...dirOf({}),
 			probe: async () => facts({ roles: ["diarize"], streaming: false }),
 		});
-		assert.equal(notStreaming.model, null);
-		assert.match(notStreaming.rejections[0]?.reason ?? "", /roles \[diarize\]/);
+		assert.equal(notAsr.model, null);
+		assert.match(notAsr.rejections[0]?.reason ?? "", /roles \[diarize\]/);
 	});
 
 	it("returns nothing when every candidate is unusable, with one reason each", async () => {
 		const result = await selectModel({
 			dir: DIR,
 			...dirOf({ "a.gguf": 1, "b.gguf": 2 }),
-			probe: async () => facts({ arch: "canary", streaming: false }),
+			probe: async () => facts({ arch: "silero", roles: ["vad"], streaming: false }),
 		});
 		assert.equal(result.model, null);
 		assert.deepEqual(result.rejections.map((item) => path.basename(item.path)), ["a.gguf", "b.gguf"]);
+		assert.match(result.rejections[0]?.reason ?? "", /dictation needs an ASR model/);
 	});
 });

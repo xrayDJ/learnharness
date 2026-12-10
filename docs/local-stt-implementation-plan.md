@@ -117,7 +117,7 @@ with the rest of the plan.
 - `scripts/local.sh`: bash, `set -euo pipefail`, subcommands `setup | run | stop`.
   The repo root is the script's parent directory, never the caller's cwd.
 - `scripts/local-stt-check.ts` (*proposed*): a node helper `setup` calls for the
-  checks that need the native runtime. `models <dir>` lists streaming ASR models,
+  checks that need the native runtime. `models <dir>` lists ASR models (streaming or not),
   `model <path>` validates one file, `runtime-dir <dir>` checks for the library
   file. It reuses `runtime.ts` and `models.ts` and prints JSON. To keep one probe,
   the closure in `bridge.ts` moves to an exported
@@ -310,7 +310,7 @@ the C helper with:
 - stdin/stdout as the only channel to the server (no shared memory, no sockets
   beyond the loopback listen).
 
-Failure contract: model missing, no streaming ASR model, provider absent, backend
+Failure contract: model missing, no ASR model, provider absent, backend
 unavailable → a named reason on stdout and exit; the server records it and
 `GET /api/dictation/status` reports it.
 

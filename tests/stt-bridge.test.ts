@@ -312,3 +312,85 @@ describe("dictation bridge protocol", () => {
 		assert.equal(await bridge.exit, 2);
 	});
 });
+
+/** 100 ms of audible audio as linear16 — loud enough to pass the silence guard. */
+function tone(): Uint8Array {
+	const frame = Buffer.alloc(1_600 * 2);
+	for (let index = 0; index < 1_600; index++) frame.writeInt16LE(index % 2 === 0 ? 1_000 : -1_000, index * 2);
+	return new Uint8Array(frame);
+}
+
+async function bridgeWithOfflineModel(planEnv?: Record<string, string>): Promise<{ bridge: Bridge; port: number }> {
+	const dir = modelDir({ "canary-stub-offline.gguf": "stub" });
+	const port = await freePort();
+	const bridge = startBridge({ modelsDir: dir, port, planEnv });
+	running.push(() => {
+		bridge.stop();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	const ready = await bridge.waitFor("ready");
+	assert.equal((ready.model as { streaming?: boolean })?.streaming, false);
+	return { bridge, port };
+}
+
+describe("dictation bridge offline models", () => {
+	it("decodes windows while recording, then the tail on CloseStream", async () => {
+		const { port } = await bridgeWithOfflineModel();
+		const client = await connect(port, "it");
+		for (let index = 0; index < 25; index++) client.send(tone());
+		await until(() => client.messages.length >= 1);
+		assert.equal(client.messages.length, 1, "one window is decoded while the user is still speaking");
+		const first = /^window1-(\d+)-it-IT$/.exec(client.messages[0]!);
+		assert.ok(first, client.messages[0]);
+		const firstSamples = Number(first[1]);
+		// The stub's session admits a 2 s clip; the window must stay under it.
+		assert.ok(firstSamples <= 32_000, `window stays within the model limit, got ${firstSamples}`);
+
+		client.send(JSON.stringify({ type: "CloseStream" }));
+		assert.equal(await client.closeCode, 1000);
+		assert.equal(client.messages.length, 2, "the buffered tail is decoded before the close");
+		const second = /^window2-(\d+)-it-IT$/.exec(client.messages[1]!);
+		assert.ok(second, client.messages[1]);
+		assert.equal(firstSamples + Number(second[1]), 40_000, "windows cover the audio exactly once");
+	});
+
+	it("never decodes silence", async () => {
+		const { port } = await bridgeWithOfflineModel();
+		const client = await connect(port);
+		for (let index = 0; index < 25; index++) client.send(silence());
+		client.send(JSON.stringify({ type: "CloseStream" }));
+		assert.equal(await client.closeCode, 1000);
+		assert.deepEqual(client.messages, []);
+	});
+
+	it("asks a model that advertises no languages for its own default", async () => {
+		// Probed against parakeet-tdt-0.6b-v3: run() rejects a seeded locale the
+		// model never advertised, so the bridge must not send one.
+		const dir = modelDir({ "parakeet-stub-offline-nolang.gguf": "stub" });
+		const port = await freePort();
+		const bridge = startBridge({ modelsDir: dir, port });
+		running.push(() => {
+			bridge.stop();
+			rmSync(dir, { recursive: true, force: true });
+		});
+		const ready = await bridge.waitFor("ready");
+		assert.deepEqual((ready.model as { streaming?: boolean })?.streaming, false);
+
+		const client = await connect(port, "it");
+		for (let index = 0; index < 21; index++) client.send(tone());
+		await until(() => client.messages.length >= 1);
+		assert.match(client.messages[0]!, /^window1-\d+-none$/, "no language is seeded into a model that lists none");
+		client.send(JSON.stringify({ type: "CloseStream" }));
+		assert.equal(await client.closeCode, 1000);
+	});
+
+	it("keeps the session contract when a decode faults", async () => {
+		const { bridge, port } = await bridgeWithOfflineModel({ LH_STT_STUB_OFFLINE_FAIL_AT: "1" });
+		const client = await connect(port);
+		for (let index = 0; index < 21; index++) client.send(tone());
+		const error = await bridge.waitFor("error");
+		assert.equal(error.fatal, false);
+		assert.match(String(error.reason), /simulated offline decode failure/);
+		assert.equal(await client.closeCode, 1000, "a fault closes like a normal end so the user keeps their words");
+	});
+});

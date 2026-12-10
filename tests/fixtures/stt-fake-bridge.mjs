@@ -29,7 +29,7 @@ function emit(event) {
 }
 
 if (mode === "config") {
-	emit({ type: "error", fatal: true, reason: "no streaming ASR model in /tmp/nowhere" });
+	emit({ type: "error", fatal: true, reason: "no ASR model in /tmp/nowhere" });
 	process.exit(2);
 }
 
@@ -43,7 +43,7 @@ if (mode === "events") {
 		type: "rejections",
 		items: [{
 			path: "/models/silero-vad.gguf",
-			reason: "arch silero_vad serves roles [vad] and streaming is off; dictation needs a streaming ASR model",
+			reason: "arch silero_vad serves roles [vad] and streaming is off; dictation needs an ASR model",
 		}],
 	});
 	emit({ type: "language-refused", requested: "af", reason: "the model does not advertise language af" });

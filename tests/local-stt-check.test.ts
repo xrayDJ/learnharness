@@ -67,16 +67,20 @@ describe("local-stt-check (setup's native checks)", () => {
 		assert.equal(body.backend, "auto");
 	});
 
-	it("lists only streaming ASR models and explains the rest", () => {
+	it("lists every ASR model in name order, streaming or offline, and explains the rest", () => {
 		const { dataDir, models } = layout({ binding: true, models: ["a-offline.gguf", "b-vad.gguf", "nemotron-stub.gguf", "notes.txt"] });
 		const { status, body } = check(["models", dataDir]);
 		assert.equal(status, 0);
 		assert.equal(body.dir, models);
-		assert.deepEqual((body.models as Array<{ path: string }>).map((item) => item.path), [path.join(models, "nemotron-stub.gguf")]);
+		assert.deepEqual((body.models as Array<{ path: string }>).map((item) => item.path), [
+			path.join(models, "a-offline.gguf"),
+			path.join(models, "nemotron-stub.gguf"),
+		]);
+		const modes = (body.models as Array<{ mode: string }>).map((item) => item.mode);
+		assert.deepEqual(modes, ["offline", "streaming"]);
 		const rejections = body.rejections as Array<{ path: string; reason: string }>;
-		assert.deepEqual(rejections.map((item) => path.basename(item.path)), ["a-offline.gguf", "b-vad.gguf"]);
-		assert.match(rejections[0]!.reason, /not a streaming ASR model/);
-		assert.match(rejections[1]!.reason, /^UnsupportedRole: /);
+		assert.deepEqual(rejections.map((item) => path.basename(item.path)), ["b-vad.gguf"]);
+		assert.match(rejections[0]!.reason, /^UnsupportedRole: /);
 	});
 
 	it("validates one model path, anywhere on disk", () => {
@@ -88,10 +92,13 @@ describe("local-stt-check (setup's native checks)", () => {
 		assert.equal(good.body.ok, true);
 		assert.equal(good.body.path, path.join(root, "nemotron-stub.gguf"));
 		assert.equal(good.body.variant, "nemotron-3.5-asr-streaming-0.6b");
+		assert.equal(good.body.mode, "streaming");
 
+		// A non-streaming model is a valid dictation model now: it decodes in windows.
 		const offline = check(["model", dataDir, path.join(root, "x-offline.gguf")]);
-		assert.equal(offline.status, 1);
-		assert.match(String(offline.body.reason), /not a streaming ASR model/);
+		assert.equal(offline.status, 0);
+		assert.equal(offline.body.ok, true);
+		assert.equal(offline.body.mode, "offline");
 
 		const vad = check(["model", dataDir, path.join(root, "silero-vad.gguf")]);
 		assert.equal(vad.status, 1);
