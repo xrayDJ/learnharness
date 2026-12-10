@@ -328,12 +328,14 @@ setup_build() {
 		if [[ $ARCH == arm64 ]]; then ARTIFACT="$REPO/dist/mac-arm64/LearnHarness.app"; else ARTIFACT="$REPO/dist/mac/LearnHarness.app"; fi
 		;;
 	esac
+	# One chain: inside `( … ) || die` bash ignores set -e, so a failed step
+	# would otherwise go on to package and install a broken app.
 	(
-		cd "$REPO"
-		say "→ npm ci" && npm ci
-		say "→ npm run plugins:setup" && npm run plugins:setup
-		say "→ npm run build" && rm -rf dist .next/standalone && npm run build
-		say "→ node scripts/build-server.mjs" && node scripts/build-server.mjs
+		cd "$REPO" &&
+		say "→ npm ci" && npm ci &&
+		say "→ npm run plugins:setup" && npm run plugins:setup &&
+		say "→ npm run build" && rm -rf dist .next/standalone && npm run build &&
+		say "→ node scripts/build-server.mjs" && node scripts/build-server.mjs &&
 		say "→ electron-builder ${builder[*]}" && npx electron-builder "${builder[@]}" --publish never
 	) || die "the build failed; see the output above"
 	[[ -e $ARTIFACT ]] || die "the build finished but $ARTIFACT is missing"
