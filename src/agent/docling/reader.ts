@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PATHS } from "../../../config.ts";
+import { convertPdf } from "../subagents/pdf-ops.ts";
 import { blankPdfPages } from "./blank-pages.ts";
 import { resolveDocling, type DoclingPlan, type DoclingResolution } from "./runtime.ts";
 import { doclingServer, type DoclingServer } from "./server.ts";
@@ -12,12 +13,25 @@ import { doclingServer, type DoclingServer } from "./server.ts";
  * once and saved by content hash, so every later read of the same PDF is
  * instant. One conversion at a time (one GPU). A cancelled read kills the
  * server: docling-serve cannot cancel a running task.
+ *
+ * The model sometimes writes broken markup for a page, and docling-serve then
+ * rejects the whole document without saying which page (owner decision,
+ * 2026-12-11): the failing range is halved until the bad pages stand alone,
+ * keeping every half that converts; a lone page gets PAGE_TRIES tries, then
+ * the built-in extraction's text, and the result names it.
  */
 
 /** docling-serve trims the blank lines around it, so the split matches the line itself. */
 const PAGE_BREAK = "<!-- lh-docling-page-break -->";
 const PAGE_BREAK_LINE = /^<!-- lh-docling-page-break -->$/m;
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
+/** Tries a single failing page gets on its own before built-in text replaces it. */
+export const PAGE_TRIES = 3;
+
+/** Docling ran but the model's output for the range could not be converted. */
+export class DoclingConversionError extends Error {
+	override name = "DoclingConversionError";
+}
 
 export interface DoclingPageText {
 	/** 1-based page number. */
@@ -34,6 +48,14 @@ export interface DoclingDocumentText {
 	device: string | null;
 	/** True when the pages came from the saved copy of an earlier conversion. */
 	cached: boolean;
+	/** Pages Docling failed on PAGE_TRIES times: their text is the built-in extraction's. */
+	builtinPages: number[];
+}
+
+/** " Page 3 came from built-in extraction." for a result's builtinPages, or "". */
+export function builtinPagesNote(pages: readonly number[]): string {
+	if (pages.length === 0) return "";
+	return pages.length === 1 ? ` Page ${pages[0]} came from built-in extraction.` : ` Pages ${pages.join(", ")} came from built-in extraction.`;
 }
 
 export interface DoclingReader {
@@ -71,25 +93,29 @@ function cachePath(cacheDir: string, plan: DoclingPlan, data: Uint8Array): strin
 	return path.join(/* turbopackIgnore: true */ cacheDir, plan.preset, `${hash}.json`);
 }
 
-async function readCache(file: string, pageCount: number): Promise<DoclingPageText[] | null> {
+type Saved = { pages: DoclingPageText[]; builtinPages: number[] };
+
+async function readCache(file: string, pageCount: number): Promise<Saved | null> {
 	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8")) as { version?: unknown; pages?: unknown };
+		const value = JSON.parse(await fs.readFile(file, "utf8")) as { version?: unknown; pages?: unknown; builtinPages?: unknown };
 		if (value.version !== CACHE_VERSION || !Array.isArray(value.pages) || value.pages.length !== pageCount) return null;
 		const pages = value.pages.map((page: unknown, index) => {
 			const record = page as { number?: unknown; markdown?: unknown };
 			if (record?.number !== index + 1 || typeof record.markdown !== "string") throw new Error("bad page");
 			return { number: index + 1, markdown: record.markdown };
 		});
-		return pages;
+		const builtinPages = value.builtinPages;
+		if (!Array.isArray(builtinPages) || !builtinPages.every((n) => Number.isInteger(n) && n >= 1 && n <= pageCount)) return null;
+		return { pages, builtinPages };
 	} catch {
 		return null;
 	}
 }
 
-async function writeCache(file: string, pages: DoclingPageText[]): Promise<void> {
+async function writeCache(file: string, saved: Saved): Promise<void> {
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-	await fs.writeFile(temp, JSON.stringify({ version: CACHE_VERSION, pages }));
+	await fs.writeFile(temp, JSON.stringify({ version: CACHE_VERSION, ...saved }));
 	await fs.rename(temp, file);
 }
 
@@ -97,15 +123,56 @@ export interface DoclingReaderDeps {
 	resolve?: () => DoclingResolution;
 	server?: () => DoclingServer;
 	blankPages?: (data: Uint8Array, signal?: AbortSignal) => Promise<Set<number>>;
+	/** The built-in extraction's Markdown per page, for pages Docling keeps failing on. */
+	builtinText?: (data: Uint8Array, signal?: AbortSignal) => Promise<Map<number, string>>;
 	cacheDir?: () => string;
+}
+
+async function builtinPdfText(data: Uint8Array, signal?: AbortSignal): Promise<Map<number, string>> {
+	const conversion = await convertPdf(data.slice(), Number.MAX_SAFE_INTEGER, { signal });
+	const text = new Map<number, string>();
+	if (conversion.kind === "converted") for (const page of conversion.pages) text.set(page.number, page.kind === "text" ? page.markdown : "");
+	return text;
 }
 
 export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader {
 	const resolve = deps.resolve ?? doclingResolution;
 	const server = deps.server ?? doclingServer;
 	const blankPages = deps.blankPages ?? blankPdfPages;
+	const builtinText = deps.builtinText ?? builtinPdfText;
 	const cacheDir = deps.cacheDir ?? (() => path.join(/* turbopackIgnore: true */ PATHS.data, "cache", "docling"));
 	let queue: Promise<unknown> = Promise.resolve();
+
+	type Client = Parameters<Parameters<DoclingServer["use"]>[2]>[0]["client"];
+
+	/** One docling-serve conversion of pages from..to, split per page. */
+	async function convertRange(client: Client, plan: DoclingPlan, data: Uint8Array, from: number, to: number, signal: AbortSignal | undefined): Promise<DoclingPageText[]> {
+		const job = await client.submitBinary(
+			{ data: data.slice(), filename: "document.pdf", contentType: "application/pdf" },
+			{
+				target: { kind: "inbody" },
+				signal,
+				options: {
+					to_formats: ["md"],
+					pipeline: "vlm",
+					vlm_pipeline_preset: plan.preset,
+					image_export_mode: "placeholder",
+					md_page_break_placeholder: PAGE_BREAK,
+					page_range: [from, to],
+				},
+			},
+		);
+		const status = await client.waitForCompletion(job.taskId, { signal, pollIntervalMs: 1_000 });
+		if (status.task_status !== "success") {
+			throw new DoclingConversionError(`Docling failed: ${status.error_message || status.failure?.message || status.task_status}`);
+		}
+		const raw = await client.getRawResult<{ status?: string; errors?: Array<{ error_message?: string }>; document?: { md_content?: string | null } }>(job.taskId, { signal });
+		if (raw.status !== "success") {
+			const reason = raw.errors?.map((error) => error.error_message).filter(Boolean).join("; ");
+			throw new DoclingConversionError(`Docling could not convert the document${reason ? `: ${reason}` : ` (${raw.status ?? "no status"})`}`);
+		}
+		return splitDoclingPages(raw.document?.md_content ?? "", to - from + 1).map((page) => ({ ...page, number: page.number + from - 1 }));
+	}
 
 	async function convertNow(plan: DoclingPlan, data: Uint8Array, pageCount: number, signal: AbortSignal | undefined): Promise<DoclingDocumentText> {
 		const docling = server();
@@ -114,39 +181,41 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 				// Started beside the conversion; a render failure only means no override.
 				const blank = blankPages(data, signal).catch(() => new Set<number>());
 				blank.catch(() => {});
-				const job = await client.submitBinary(
-					{ data: data.slice(), filename: "document.pdf", contentType: "application/pdf" },
-					{
-						target: { kind: "inbody" },
-						signal,
-						options: {
-							to_formats: ["md"],
-							pipeline: "vlm",
-							vlm_pipeline_preset: plan.preset,
-							image_export_mode: "placeholder",
-							md_page_break_placeholder: PAGE_BREAK,
-							page_range: [1, pageCount],
-						},
-					},
-				);
-				const status = await client.waitForCompletion(job.taskId, { signal, pollIntervalMs: 1_000 });
-				if (status.task_status !== "success") {
-					throw new Error(`Docling failed: ${status.error_message || status.failure?.message || status.task_status}`);
+				const text = new Map<number, string>();
+				const failed: number[] = [];
+				let firstFailure: unknown;
+				// Halve a failing range until its bad pages stand alone; a lone page gets PAGE_TRIES tries.
+				const read = async (from: number, to: number, tries: number): Promise<void> => {
+					try {
+						for (const page of await convertRange(client, plan, data, from, to, signal)) text.set(page.number, page.markdown);
+					} catch (error) {
+						if (!(error instanceof DoclingConversionError) || signal?.aborted) throw error;
+						firstFailure ??= error;
+						if (from === to) {
+							if (tries >= PAGE_TRIES) failed.push(from);
+							else await read(from, to, tries + 1);
+							return;
+						}
+						const middle = Math.floor((from + to) / 2);
+						await read(from, middle, 1);
+						await read(middle + 1, to, 1);
+					}
+				};
+				await read(1, pageCount, 1);
+				if (failed.length === pageCount) throw firstFailure;
+				if (failed.length > 0) {
+					const builtin = await builtinText(data, signal);
+					for (const number of failed) text.set(number, builtin.get(number) ?? "");
 				}
-				const raw = await client.getRawResult<{ status?: string; errors?: Array<{ error_message?: string }>; document?: { md_content?: string | null } }>(job.taskId, { signal });
-				if (raw.status !== "success") {
-					const reason = raw.errors?.map((error) => error.error_message).filter(Boolean).join("; ");
-					throw new Error(`Docling could not convert the document${reason ? `: ${reason}` : ` (${raw.status ?? "no status"})`}`);
-				}
-				const pages = splitDoclingPages(raw.document?.md_content ?? "", pageCount);
 				const empty = await blank;
 				signal?.throwIfAborted();
 				return {
 					model: plan.label,
-					pages: pages.map((page) => (empty.has(page.number) ? { ...page, markdown: "" } : page)),
+					pages: Array.from({ length: pageCount }, (_, index) => ({ number: index + 1, markdown: empty.has(index + 1) ? "" : text.get(index + 1) ?? "" })),
 					pagesProcessed: pageCount,
 					device: device(),
 					cached: false,
+					builtinPages: failed.sort((a, b) => a - b),
 				};
 			});
 		} catch (error) {
@@ -168,7 +237,7 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 			const plan = resolution.plan;
 			const file = cachePath(cacheDir(), plan, data);
 			const saved = await readCache(file, pageCount);
-			if (saved) return { model: plan.label, pages: saved, pagesProcessed: pageCount, device: null, cached: true };
+			if (saved) return { model: plan.label, ...saved, pagesProcessed: pageCount, device: null, cached: true };
 
 			// One conversion at a time; a read cancelled while queued never runs.
 			const previous = queue;
@@ -183,9 +252,9 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 				signal?.throwIfAborted();
 				// The same PDF may have finished while this one waited.
 				const ready = await readCache(file, pageCount);
-				if (ready) return { model: plan.label, pages: ready, pagesProcessed: pageCount, device: null, cached: true };
+				if (ready) return { model: plan.label, ...ready, pagesProcessed: pageCount, device: null, cached: true };
 				const result = await convertNow(plan, data, pageCount, signal);
-				await writeCache(file, result.pages).catch(() => {});
+				await writeCache(file, { pages: result.pages, builtinPages: result.builtinPages }).catch(() => {});
 				return result;
 			} finally {
 				// Release only after the previous turn, so order holds even when this one was cancelled while queued.

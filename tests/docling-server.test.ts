@@ -15,7 +15,7 @@ import { afterEach, describe, it } from "node:test";
 import type { ChildProcess } from "node:child_process";
 import type { DoclingClient } from "@docling/docling-client";
 import { DoclingServer, doclingServerEnv } from "../src/agent/docling/server.ts";
-import { createDoclingReader, splitDoclingPages } from "../src/agent/docling/reader.ts";
+import { builtinPagesNote, createDoclingReader, splitDoclingPages } from "../src/agent/docling/reader.ts";
 import type { DoclingPlan } from "../src/agent/docling/runtime.ts";
 
 const PLAN: DoclingPlan = {
@@ -244,6 +244,63 @@ describe("Docling reader", () => {
 		open();
 		const after = await read.convertPdf(new Uint8Array([3]), { pageCount: 1 });
 		assert.equal(after.pages[0]!.markdown, "One");
+	});
+
+	/** A server on which each page in `bad` breaks every conversion containing it, `bad.get(page)` times. */
+	function flakyDocling(bad: Map<number, number>) {
+		const ranges: Array<[number, number]> = [];
+		const client = {
+			async submitBinary(_source: unknown, request: { options: { page_range: [number, number] } }) {
+				ranges.push(request.options.page_range);
+				return { taskId: String(ranges.length - 1) };
+			},
+			async waitForCompletion() { return { task_status: "success" }; },
+			async getRawResult(taskId: string) {
+				const [from, to] = ranges[Number(taskId)]!;
+				const broken = [...bad].find(([page, left]) => page >= from && page <= to && left > 0);
+				if (broken) {
+					bad.set(broken[0], broken[1] - 1);
+					return { status: "failure", errors: [{ error_message: "DoclangDeserializer failed: Invalid DocLang XML" }], document: { md_content: "" } };
+				}
+				const pages = Array.from({ length: to - from + 1 }, (_, i) => `Docling ${from + i}`);
+				return { status: "success", document: { md_content: pages.join("\n<!-- lh-docling-page-break -->\n") } };
+			},
+		};
+		const server = { use: async (_p: unknown, _s: unknown, work: (x: { client: unknown; device: () => string }) => unknown) => work({ client, device: () => "cuda:0" }), stop() {} };
+		return { server, ranges };
+	}
+	const flakyReader = (fake: ReturnType<typeof flakyDocling>) => createDoclingReader({
+		resolve: () => ({ kind: "ready", plan: PLAN }),
+		server: () => fake.server as never,
+		blankPages: async () => new Set(),
+		builtinText: async () => new Map(Array.from({ length: 8 }, (_, i) => [i + 1, `builtin ${i + 1}`])),
+		cacheDir,
+	});
+
+	it("halves a failing document until the bad page stands alone, keeping every half that converts", async () => {
+		const fake = flakyDocling(new Map([[3, 3]]));
+		const result = await flakyReader(fake).convertPdf(new Uint8Array([1]), { pageCount: 8 });
+		assert.deepEqual(fake.ranges, [[1, 8], [1, 4], [1, 2], [3, 4], [3, 3], [4, 4], [5, 8]]);
+		assert.deepEqual(result.pages.map((page) => page.markdown), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `Docling ${n}`));
+		assert.deepEqual(result.builtinPages, []);
+	});
+
+	it("gives a lone page three tries, then the built-in extraction's text, and names it", async () => {
+		const fake = flakyDocling(new Map([[2, 99], [7, 99]]));
+		const result = await flakyReader(fake).convertPdf(new Uint8Array([2]), { pageCount: 8 });
+		assert.equal(fake.ranges.filter(([from, to]) => from === 2 && to === 2).length, 3);
+		assert.equal(fake.ranges.filter(([from, to]) => from === 7 && to === 7).length, 3);
+		assert.equal(result.pages[1]!.markdown, "builtin 2");
+		assert.equal(result.pages[6]!.markdown, "builtin 7");
+		assert.equal(result.pages[0]!.markdown, "Docling 1");
+		assert.deepEqual(result.builtinPages, [2, 7]);
+		assert.equal(builtinPagesNote(result.builtinPages), " Pages 2, 7 came from built-in extraction.");
+		assert.equal(builtinPagesNote([2]), " Page 2 came from built-in extraction.");
+	});
+
+	it("fails the whole read when Docling fails on every page", async () => {
+		const fake = flakyDocling(new Map([[1, 99], [2, 99]]));
+		await assert.rejects(flakyReader(fake).convertPdf(new Uint8Array([3]), { pageCount: 2 }), /Invalid DocLang XML/);
 	});
 
 	it("refuses when Docling is not ready, naming why", async () => {

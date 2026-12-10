@@ -36,6 +36,7 @@ function fakeDocling(calls: Array<{ pageCount: number }> = []): DoclingReader {
 				pagesProcessed: pageCount,
 				device: "cuda:0",
 				cached: false,
+				builtinPages: [],
 			};
 		},
 	};
@@ -155,6 +156,14 @@ describe("notes import × Docling", () => {
 		assert.equal(result.ok, true);
 		assert.equal(result.notice, "Read on this computer with Granite Docling V2 500M.");
 		assert.match(captured[0]!, /--- Page 2 ---\n\nDOCLING page 2/);
+	});
+
+	it("names the pages that came from built-in extraction", async () => {
+		delete process.env.MISTRAL_API_KEY;
+		const inner = fakeDocling();
+		doclingOverride.current = { async convertPdf(data, options) { return { ...(await inner.convertPdf(data, options)), builtinPages: [2] }; } };
+		const result = await importOne(scan());
+		assert.equal(result.notice, "Read on this computer with Granite Docling V2 500M. Page 2 came from built-in extraction.");
 	});
 
 	it("names a failed Mistral OCR when Docling read the PDF instead", async () => {

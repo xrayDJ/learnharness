@@ -1,7 +1,7 @@
 import { readBoundedFormData, FormBodyLimitError } from "../../lib/bounded-form-data.ts";
 import { convertPdf, pdfPageCount } from "../agent/subagents/pdf-ops.ts";
 import { joinPages } from "../agent/subagents/pdf-markdown.ts";
-import { doclingEnabled, getDocling, type DoclingReader } from "../agent/docling/reader.ts";
+import { builtinPagesNote, doclingEnabled, getDocling, type DoclingReader } from "../agent/docling/reader.ts";
 import { PluginHostError } from "./plugin-host.ts";
 
 export const MAX_DOCUMENT_BODY_BYTES = 26 * 1024 * 1024;
@@ -17,7 +17,7 @@ interface PluginDocumentDeps {
 	docling?: { enabled(): boolean; reader(): DoclingReader };
 }
 
-type DoclingMarkdown = { kind: "markdown"; markdown: string; model: string } | { kind: "too-long" } | { kind: "unavailable"; reason?: string };
+type DoclingMarkdown = { kind: "markdown"; markdown: string; model: string; builtinPages: number[] } | { kind: "too-long" } | { kind: "unavailable"; reason?: string };
 
 /** Pure upload conversion only: no learning, provider, or storage services.
  * Compose ONE instance process-wide. The fail-fast slot covers body reading,
@@ -37,7 +37,7 @@ export function createPluginDocumentConverter(deps: PluginDocumentDeps = {}) {
 			const markdown = joinPages(result.pages.map((page) => page.markdown
 				? { kind: "text" as const, number: page.number, markdown: page.markdown }
 				: { kind: "empty" as const, number: page.number }));
-			return { kind: "markdown", markdown, model: result.model };
+			return { kind: "markdown", markdown, model: result.model, builtinPages: result.builtinPages };
 		} catch (error) {
 			signal.throwIfAborted();
 			return { kind: "unavailable", reason: error instanceof Error ? error.message : String(error) };
@@ -76,7 +76,7 @@ export function createPluginDocumentConverter(deps: PluginDocumentDeps = {}) {
 					if (local.kind === "too-long") throw new PluginHostError(400, "Too long. Max 1,000 pages.");
 					if (local.kind === "markdown" && local.markdown.trim()) {
 						markdown = local.markdown;
-						notices.push(`PDF read on this computer with ${local.model}.`);
+						notices.push(`PDF read on this computer with ${local.model}.${builtinPagesNote(local.builtinPages)}`);
 					} else {
 						// Await the actual converter, never an abort race: its promise includes
 						// loading-task destruction, which must settle before releasing busy.

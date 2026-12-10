@@ -1,5 +1,5 @@
 import * as fs from "node:fs/promises";
-import { doclingEnabled, getDocling } from "../docling/reader.ts";
+import { builtinPagesNote, doclingEnabled, getDocling } from "../docling/reader.ts";
 import { getMistralOcr, mistralOcrEnabled } from "./mistral-ocr.ts";
 import { pdfPageCount } from "./pdf-ops.ts";
 
@@ -17,6 +17,8 @@ export interface PdfTextLayer {
 	pageCount: number;
 	model: string;
 	source: "mistral-ocr" | "docling";
+	/** Docling only: pages whose text is the built-in extraction's. */
+	builtinPages?: number[];
 }
 
 export interface PdfTextLayerOptions {
@@ -68,12 +70,13 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 		try {
 			onActivity?.("ocr: reading the whole document (Docling)");
 			const result = await getDocling().convertPdf(bytes, { pageCount, signal });
-			onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}${result.cached ? " (saved copy)" : ""}`);
+			onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}${result.cached ? " (saved copy)" : ""}${builtinPagesNote(result.builtinPages)}`);
 			return {
 				pages: new Map(result.pages.map((page) => [page.number, page.markdown])),
 				pageCount,
 				model: result.model,
 				source: "docling",
+				builtinPages: result.builtinPages,
 			};
 		} catch (error) {
 			signal?.throwIfAborted();
@@ -86,6 +89,6 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 /** The pdf_info line that names a text layer's source. */
 export function textLayerSourceLine(layer: PdfTextLayer): string {
 	return layer.source === "docling"
-		? `Text source: Docling (${layer.model}); pdf_render still shows figures and layout.`
+		? `Text source: Docling (${layer.model}); pdf_render still shows figures and layout.${builtinPagesNote(layer.builtinPages ?? [])}`
 		: `Text source: Mistral OCR (${layer.model}) — page text is OCR of the whole document; pdf_render still shows figures and layout.`;
 }

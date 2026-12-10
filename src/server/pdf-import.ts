@@ -25,6 +25,8 @@ export type ImportPdfConversion =
 		ocrFailure?: string;
 		/** Why Docling did not produce the pages (pdfjs fallback only). */
 		doclingFailure?: string;
+		/** Pages Docling kept failing on, whose text is the built-in extraction's. */
+		builtinPages?: number[];
 	}
 	| { kind: "too-long"; pageCount: number }
 	| { kind: "unreadable" };
@@ -82,6 +84,7 @@ export async function convertPdfForImport(
 					: { kind: "empty", number: page.number }),
 				source: "docling",
 				model: result.model,
+				...(result.builtinPages.length ? { builtinPages: result.builtinPages } : {}),
 				...(ocrFailure ? { ocrFailure } : {}),
 			};
 		} catch (error) {

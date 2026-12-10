@@ -73,6 +73,7 @@ export { pluginQuestionAvailabilityOf, reconcilePluginQuestionCompatibility, pre
 export { claudeCodeInstallationResponse } from "./claude-code.ts";
 export { mistralVibeInstallationResponse } from "./mistral-vibe.ts";
 export { doclingStatus, doclingStatusResponse, type DoclingStatus } from "./docling.ts";
+export { builtinPagesNote } from "../agent/docling/reader.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";

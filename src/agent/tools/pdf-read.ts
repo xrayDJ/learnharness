@@ -5,7 +5,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
 import { findInPages, parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../subagents/pdf-ops.ts";
 import { readPdfTextLayer, type PdfTextLayer } from "../subagents/pdf-text-layer.ts";
-import { doclingEnabled } from "../docling/reader.ts";
+import { builtinPagesNote, doclingEnabled } from "../docling/reader.ts";
 import { safeFetch } from "./safe-fetch.ts";
 
 /**
@@ -92,7 +92,7 @@ type DoclingText =
 /** What a text tool says about where its text came from (null: Docling isn't installed). */
 function textSource(entry: DoclingText | undefined): string | null {
 	if (!entry) return null;
-	if (entry.state === "ready") return `Docling (${entry.layer.model})`;
+	if (entry.state === "ready") return `Docling (${entry.layer.model})${builtinPagesNote(entry.layer.builtinPages ?? [])}`;
 	if (entry.state === "converting") return "built-in extraction; Docling is still converting this PDF";
 	return "built-in extraction; Docling was unavailable";
 }

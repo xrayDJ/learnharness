@@ -20,7 +20,7 @@
  * healthy. The dock's chips + graph refetch track progress live through
  * /api/graph/status, as with session runs.
  */
-import { convertPdfForImport, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
+import { builtinPagesNote, convertPdfForImport, extraction, joinPages, NotesImportError, sourceDirectory } from "@/src/server";
 import { IMPORT_EXTENSIONS, MAX_IMPORT_BODY_BYTES, MAX_IMPORT_BYTES, UNSUPPORTED_TYPE_MESSAGE, validNotesPath } from "@/lib/notes-import-limits.ts";
 import { FormBodyLimitError, readBoundedFormData } from "@/lib/bounded-form-data.ts";
 import {
@@ -87,7 +87,7 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 				return { kind: "notes", text, notice: `OCR via ${pdf.model ?? "Mistral"} — check equations and figures against the original.` };
 			}
 			if (pdf.source === "docling") {
-				return { kind: "notes", text, notice: `Read on this computer with ${pdf.model ?? "Docling"}.${ocrNote}` };
+				return { kind: "notes", text, notice: `Read on this computer with ${pdf.model ?? "Docling"}.${builtinPagesNote(pdf.builtinPages ?? [])}${ocrNote}` };
 			}
 			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
 			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}.` : "";
