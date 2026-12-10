@@ -33,7 +33,7 @@ To save a readable transcript, right-click a teaching or practice session in the
 
 ## Dictation
 
-Choose an engine under **Settings → Providers → Dictation**. Existing Deepgram setups continue to work without changing settings; otherwise choose an engine explicitly, even if you already have API keys for other services.
+Choose an engine under **Settings → Providers → Dictation**. Existing Deepgram setups continue to work without changing settings; otherwise choose an engine explicitly, even if you already have API keys for other services. An installation that predates engine selection — a local-only setup whose settings hold a dictation language but no engine — also needs that one choice: nothing is migrated silently, so dictation reports "Choose a dictation engine in Settings" until you pick the local bridge.
 
 | Engine | Setup and audio processing |
 | --- | --- |
