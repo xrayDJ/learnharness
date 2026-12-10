@@ -3,7 +3,9 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { serverExecute } from "../tool-execute.ts";
-import { pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../subagents/pdf-ops.ts";
+import { findInPages, parsePageSpec, pdfExtract, pdfInfo, pdfProbe, pdfSearch } from "../subagents/pdf-ops.ts";
+import { readPdfTextLayer, type PdfTextLayer } from "../subagents/pdf-text-layer.ts";
+import { doclingEnabled } from "../docling/reader.ts";
 import { safeFetch } from "./safe-fetch.ts";
 
 /**
@@ -18,6 +20,12 @@ import { safeFetch } from "./safe-fetch.ts";
  * (the researcher can never read outside it). pdf_render is deliberately
  * absent: the researcher's model slot has no vision — visual reading of
  * math-heavy pages stays the pdf job's job.
+ *
+ * Docling (owner decision, 2026-12-11): every tool call here is cut off at
+ * 30 s, so web_fetch_pdf starts the Docling conversion in the background (it
+ * lives as long as the research job) and the text tools use Docling's text once
+ * it is ready, pdfjs text until then — each result names its text source.
+ * Provider-free: never Mistral OCR here.
  *
  * Tool contract (the web.ts law): NEVER throw into the agent loop — every
  * failure path returns a clear error STRING the researcher can adapt to.
@@ -76,7 +84,30 @@ export interface PdfFetchSummary {
 	flagged_pages: number[];
 }
 
-export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> {
+type DoclingText =
+	| { state: "converting" }
+	| { state: "ready"; layer: PdfTextLayer }
+	| { state: "unavailable" };
+
+/** What a text tool says about where its text came from (null: Docling isn't installed). */
+function textSource(entry: DoclingText | undefined): string | null {
+	if (!entry) return null;
+	if (entry.state === "ready") return `Docling (${entry.layer.model})`;
+	if (entry.state === "converting") return "built-in extraction; Docling is still converting this PDF";
+	return "built-in extraction; Docling was unavailable";
+}
+
+export function createPdfReadTools(dir: string, options: { signal?: AbortSignal } = {}): Record<string, AgentTool<any>> {
+	/** Docling's text per downloaded file, keyed by its scoped path. */
+	const docling = new Map<string, DoclingText>();
+	const startDocling = (filePath: string) => {
+		if (!doclingEnabled()) return;
+		docling.set(filePath, { state: "converting" });
+		void readPdfTextLayer(filePath, { mistral: false, signal: options.signal }).then(
+			(layer) => docling.set(filePath, layer ? { state: "ready", layer } : { state: "unavailable" }),
+			() => docling.set(filePath, { state: "unavailable" }),
+		);
+	};
 	const pdfFetchInput = Type.Object({
 		url: Type.String({ description: "The PDF URL to download" }),
 	});
@@ -137,6 +168,7 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 						await fs.rm(filePath, { force: true });
 						throw new Error("The download is not a readable PDF");
 					}
+					startDocling(filePath);
 					const info = await pdfInfo(filePath);
 					const summary: PdfFetchSummary = {
 						path: filePath,
@@ -164,11 +196,13 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 				if (!scoped) return `pdf_info failed: path must stay inside this job's download dir`;
 				try {
 					const info = await pdfInfo(scoped);
+					const source = textSource(docling.get(scoped));
 					return {
 						page_count: info.page_count,
 						mean_text_length: info.mean_text_length,
 						size_class: sizeClass(info.page_count),
 						pages: info.pages,
+						...(source ? { text_source: source } : {}),
 					};
 				} catch (err) {
 					return `pdf_info failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -187,7 +221,17 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_extract failed: path must stay inside this job's download dir`;
 				try {
-					return await pdfExtract(scoped, pages);
+					const entry = docling.get(scoped);
+					const source = textSource(entry);
+					let text: string;
+					if (entry?.state === "ready") {
+						const numbers = parsePageSpec(pages, entry.layer.pageCount);
+						if (numbers.length === 0) return "No pages selected — page spec matched nothing.";
+						text = numbers.map((number) => `--- Page ${number} ---\n${entry.layer.pages.get(number) ?? ""}`).join("\n");
+					} else {
+						text = await pdfExtract(scoped, pages);
+					}
+					return source ? `[Text source: ${source}]\n${text}` : text;
 				} catch (err) {
 					return `pdf_extract failed: ${err instanceof Error ? err.message : String(err)}`;
 				}
@@ -203,8 +247,12 @@ export function createPdfReadTools(dir: string): Record<string, AgentTool<any>> 
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_search failed: path must stay inside this job's download dir`;
 				try {
-					const { hits } = await pdfSearch(scoped, query, { literal: true });
-					return { hits };
+					const entry = docling.get(scoped);
+					const source = textSource(entry);
+					const hits = entry?.state === "ready"
+						? findInPages(entry.layer.pages, query, { literal: true })
+						: (await pdfSearch(scoped, query, { literal: true })).hits;
+					return source ? { hits, text_source: source } : { hits };
 				} catch (err) {
 					return `pdf_search failed: ${err instanceof Error ? err.message : String(err)}`;
 				}

@@ -93,7 +93,7 @@ export interface ResearcherRunOptions {
  */
 export async function runResearcherAgent(prompt: string, opts: ResearcherRunOptions = {}): Promise<string> {
 	const tools = Object.values(createWebTools(opts.search ?? (() => null)));
-	if (opts.pdfDir) tools.push(...Object.values(createPdfReadTools(opts.pdfDir)));
+	if (opts.pdfDir) tools.push(...Object.values(createPdfReadTools(opts.pdfDir, { signal: opts.abortSignal })));
 	const { text } = await runSubagent(tools, {
 		role: "researcher",
 		prompt,

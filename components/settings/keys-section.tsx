@@ -39,6 +39,7 @@ import { SettingsGroup } from "./controls.tsx";
 import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
 import { MistralVibeInstallationStatus } from "./mistral-vibe-status.tsx";
+import { DoclingStatusSetting } from "./docling-status.tsx";
 import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -661,6 +662,9 @@ export function KeysSection({
 					</p>}
 					{(engine === "openai" || engine === "groq") && <p className="text-[11px] text-muted-foreground/70">Audio is sent to {engine === "openai" ? "OpenAI" : "Groq"} using your API key.</p>}
 				</>}
+			</SettingsGroup>
+			<SettingsGroup label="PDF reading" testid="group-pdf-reading">
+				<DoclingStatusSetting />
 			</SettingsGroup>
 			<SettingsGroup label="Search" testid="group-search">
 				{toolRows.filter(status => status.id !== "DEEPGRAM_API_KEY").map((status) => (

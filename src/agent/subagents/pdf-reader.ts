@@ -12,7 +12,7 @@ import { createWorkerRequestScope } from "../worker-request-admission.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
 import { findInPages, mathDensity, parsePageSpec, pdfExtract, pdfInfo, pdfPageCount, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
-import { getMistralOcr, mistralOcrEnabled, type OcrDocumentText } from "./mistral-ocr.ts";
+import { readPdfTextLayer, textLayerSourceLine, type PdfTextLayer } from "./pdf-text-layer.ts";
 
 /**
  * The pdf-reader sub-agent (sources v0, 2026-09): reads a learner-provided
@@ -51,9 +51,9 @@ Reading doctrine — always in this order:
 4. Render DPI guidance: 100 for text-dominant pages, 150 the default, 200 for dense small
    print (math details, fine diagrams).
 
-Text source: when pdf_info reports Mistral OCR, every page's text is already OCR of the whole
-document (equations and tables included). pdf_render remains the way to LOOK at figures and
-layout — never re-derive visual content from OCR text alone.
+Text source: when pdf_info reports Mistral OCR or Docling, every page's text is already a model's
+reading of the whole document (equations and tables included). pdf_render remains the way to LOOK
+at figures and layout — never re-derive visual content from that text alone.
 
 Tool outputs may be error strings (file unreadable, invalid regex, no hits). Adapt: narrow the
 page spec, change the query, lower DPI. If the document genuinely cannot answer the question,
@@ -130,14 +130,6 @@ export function createPdfTools(_pdfPath: string): Record<string, Tool> {
 	};
 }
 
-/** The reader's text layer: OCR page text when Mistral OCR ran this job,
- *  null when pdfjs is the source. */
-interface PdfTextLayer {
-	pages: Map<number, string>;
-	pageCount: number;
-	model: string;
-}
-
 /** pdf_info's body (the loop's dispatch target): the triage readout. Triage
  *  signals are pdfjs's (image counts, page geometry); the text lengths and
  *  math density follow the OCR layer when it is the text source. */
@@ -159,7 +151,7 @@ async function pdfInfoText(pdfPath: string, ocr: PdfTextLayer | null): Promise<s
 		),
 	];
 	if (ocr) {
-		lines.push(`Text source: Mistral OCR (${ocr.model}) — page text is OCR of the whole document; pdf_render still shows figures and layout.`);
+		lines.push(textLayerSourceLine(ocr));
 	}
 	return lines.join("\n");
 }
@@ -237,31 +229,17 @@ export async function runPdfReaderAgent(
 		"Read the document per your doctrine, then produce your final brief in the required format.",
 	].join("\n");
 
-	// Text layer (owner decision, 2026-11-27): with a Mistral key the whole
-	// document is OCR'd ONCE per job and every text tool reads that text.
-	// pdfjs stays the fallback for a rejected key, an unreadable document or a
-	// network failure — a blip degrades to the pre-OCR behavior instead of
-	// killing the read. pdf_render keeps the vision path untouched.
-	let ocr: PdfTextLayer | null = null;
-	if (mistralOcrEnabled()) {
-		try {
-			opts.onActivity?.("ocr: reading the whole document (Mistral)");
-			// pdfjs refuses a Node Buffer: hand it a plain Uint8Array.
-			const bytes = new Uint8Array(await fs.readFile(pdfPath));
-			const pageCount = await pdfPageCount(bytes, opts.abortSignal);
-			const result: OcrDocumentText = await getMistralOcr().ocrPdf(bytes, { pageCount, signal: opts.abortSignal });
-			ocr = {
-				pages: new Map(result.pages.map((page) => [page.number, page.markdown])),
-				pageCount,
-				model: result.model,
-			};
-			opts.onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}`);
-		} catch (error) {
-			opts.abortSignal?.throwIfAborted();
-			const reason = error instanceof Error ? error.message : String(error);
-			opts.onActivity?.(`ocr: unavailable — using pdfjs text (${reason})`);
-		}
-	}
+	// Text layer (owner decisions, 2026-11-27 and 2026-12-10): the whole
+	// document is read ONCE per job — Mistral OCR with a key, else Docling on
+	// this computer — and every text tool reads that text. pdfjs stays the
+	// fallback when neither is available or both fail, so a blip degrades to
+	// the plain text layer instead of killing the read. pdf_render keeps the
+	// vision path untouched.
+	const ocr: PdfTextLayer | null = await readPdfTextLayer(pdfPath, {
+		mistral: true,
+		signal: opts.abortSignal,
+		onActivity: opts.onActivity,
+	});
 
 	let messages: Message[] = [{ role: "user", content: prompt, timestamp: Date.now() }];
 	/** Every page the reader extracted or rendered (the citation set). */

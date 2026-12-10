@@ -55,6 +55,7 @@ Nonsecret settings are deltas in `<data root>/settings.json`; absent values reso
 | `DEEPGRAM_API_KEY` | Legacy dictation key; the loopback bridge ignores it. |
 | `LH_MISTRAL_OCR` | Set to `0` to keep PDF text on the local pdfjs layer even with a Mistral key saved (the pdf-reader job and the notes import read whole PDFs through Mistral OCR by default). |
 | `LH_MISTRAL_OCR_MODEL` | Overrides the OCR model id (default `mistral-ocr-latest`). |
+| `LH_DOCLING` | Set to `0` to turn off an installed [Docling](docling.md) (PDF text then comes from Mistral OCR or pdfjs only). |
 | `CHROME_PATH` | Chrome/Chromium executable fallback for demo verification; Electron's browser helper is primary. No extra Chromium is downloaded. |
 | `LH_ALLOWED_HOSTS` | Browser-only mode: extra host names the API accepts besides `localhost` and IP addresses. Comma-separated, case-insensitive, port ignored, no wildcards. |
 

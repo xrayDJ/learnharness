@@ -58,9 +58,9 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
 type NotesFile = { kind: "notes"; text: string; notice?: string } | { kind: "refused"; error: string };
 
 /** A PDF becomes page-marked Markdown; any other accepted file is read as text.
- *  With a Mistral key the PDF text is whole-document OCR (convertPdfForImport);
- *  without one — or when OCR fails — it is the local pdfjs extraction, with
- *  the reason carried into the notice. */
+ *  The PDF text is Mistral OCR with a key, else Docling when installed, else
+ *  the local pdfjs extraction (convertPdfForImport), with every fallback's
+ *  reason carried into the notice. */
 async function readNotesFile(file: File): Promise<NotesFile> {
 	if (!IMPORT_EXTENSIONS.test(file.name)) return { kind: "refused", error: UNSUPPORTED_TYPE_MESSAGE };
 	const bytes = new Uint8Array(await file.arrayBuffer());
@@ -76,18 +76,24 @@ async function readNotesFile(file: File): Promise<NotesFile> {
 			return { kind: "refused", error: "Too long. Max 1,000 pages." };
 		case "converted": {
 			const text = joinPages(pdf.pages);
+			const failures = [pdf.ocrFailure, pdf.doclingFailure].filter(Boolean).join("; ");
 			if (!text) {
-				return { kind: "refused", error: pdf.ocrFailure
-					? `This PDF has no extractable text, and OCR failed (${pdf.ocrFailure}).`
-					: "This PDF has no extractable text. Add a Mistral API key to read scanned pages." };
+				return { kind: "refused", error: failures
+					? `This PDF has no extractable text, and OCR failed (${failures}).`
+					: "This PDF has no extractable text. Add a Mistral API key or install Docling with scripts/local.sh setup to read scanned pages." };
 			}
+			const ocrNote = pdf.ocrFailure ? ` Mistral OCR was unavailable (${pdf.ocrFailure}).` : "";
 			if (pdf.source === "mistral-ocr") {
 				return { kind: "notes", text, notice: `OCR via ${pdf.model ?? "Mistral"} — check equations and figures against the original.` };
 			}
+			if (pdf.source === "docling") {
+				return { kind: "notes", text, notice: `Read on this computer with ${pdf.model ?? "Docling"}.${ocrNote}` };
+			}
 			const skipped = pdf.pages.filter((page) => page.kind === "image-only").length;
 			const omission = skipped > 0 ? ` Skipped ${skipped} image-only ${skipped === 1 ? "page" : "pages"}.` : "";
-			const ocrNote = pdf.ocrFailure ? ` Mistral OCR was unavailable (${pdf.ocrFailure}); text came from local extraction.` : "";
-			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}${ocrNote}` };
+			const doclingNote = pdf.doclingFailure ? ` Docling was unavailable (${pdf.doclingFailure}).` : "";
+			const local = ocrNote || doclingNote ? " Text came from built-in extraction." : "";
+			return { kind: "notes", text, notice: `Scanned pages may have errors.${omission}${ocrNote}${doclingNote}${local}` };
 		}
 	}
 }

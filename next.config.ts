@@ -134,6 +134,7 @@ const nextConfig: NextConfig = {
 		"@napi-rs/canvas", // native binding — bundling breaks the .node require
 		"@silvia-odwyer/photon-node", // CJS loads its adjacent WASM from disk
 		"@resvg/resvg-js", // native binding — same
+		"@docling/docling-client", // isomorphic-ws: ws's optional native parts break when bundled
 	],
 };
 

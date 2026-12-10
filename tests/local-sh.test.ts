@@ -211,6 +211,25 @@ describe("scripts/local.sh", () => {
 		});
 	});
 
+	it("names the first AMD GPU's target from the kernel's topology, ignoring CPU nodes", async () => {
+		const root = scratch();
+		const write = (node: string, version: string) => {
+			mkdirSync(path.join(root, node), { recursive: true });
+			writeFileSync(path.join(root, node, "properties"), `cpu_cores_count 16\ngfx_target_version ${version}\nsimd_count 80\n`);
+		};
+		write("0", "0");
+		write("1", "110501");
+		const found = await bash(sourced(`KFD_NODES=${JSON.stringify(root)}`, "amd_gpu_target"));
+		assert.equal(found.out.trim(), "gfx1151");
+		for (const [version, target] of [["90010", "gfx90a"], ["120001", "gfx1201"], ["90402", "gfx942"]] as const) {
+			write("1", version);
+			assert.equal((await bash(sourced(`KFD_NODES=${JSON.stringify(root)}`, "amd_gpu_target"))).out.trim(), target);
+		}
+		const none = await bash(sourced(`KFD_NODES=${JSON.stringify(path.join(root, "missing"))}`, "amd_gpu_target"));
+		assert.equal(none.status, 0);
+		assert.equal(none.out, "");
+	});
+
 	it("setup refuses while the app is running", async () => {
 		const { status, out } = await bash(sourced("app_pid() { echo 4242; }", "setup_preflight"));
 		assert.equal(status, 1);

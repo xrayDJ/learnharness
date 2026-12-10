@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
 # local.sh — build and install this checkout as the LearnHarness desktop app,
-# with local dictation (docs/local-stt-implementation-plan.md, phases E and E2).
+# with local dictation (docs/local-stt-implementation-plan.md, phases E and E2)
+# and local PDF reading (docs/docling.md).
 #
 #   scripts/local.sh setup   guided, interactive: dictation runtime and model,
-#                            then build the app from this checkout and install it
+#                            Docling, then build the app from this checkout and
+#                            install it
 #   scripts/local.sh run     open the installed app (same as the app menu)
 #   scripts/local.sh stop    quit the installed app
 #
@@ -21,7 +23,7 @@ TRANSCRIBE_VERSION=0.5.2
 STOP_WAIT_SECONDS=10
 
 usage() {
-	sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '3,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -138,7 +140,7 @@ RUNTIME_OK=false
 DATA_DIR=""
 
 setup_preflight() {
-	step "1/6 Preflight"
+	step "1/7 Preflight"
 	command -v node >/dev/null || die "node is not installed; install Node.js 24 or newer"
 	local major
 	major="$(node -p 'process.versions.node.split(".")[0]')"
@@ -157,7 +159,7 @@ setup_preflight() {
 }
 
 setup_tuple() {
-	step "2/6 Host"
+	step "2/7 Host"
 	say "Detected $OS/$ARCH → @transcribe-cpp/$TUPLE@$TRANSCRIBE_VERSION"
 	case "$TUPLE" in
 	*-vulkan) say "That provider carries the CPU and Vulkan backends (about 21 MB download, 64 MB on disk)." ;;
@@ -167,7 +169,7 @@ setup_tuple() {
 }
 
 setup_runtime() {
-	step "3/6 Dictation runtime"
+	step "3/7 Dictation runtime"
 	local result prefix installed choice
 	result="$(check runtime "$DATA_DIR")"
 	prefix="$(json_get "$result" j.prefix)"
@@ -244,7 +246,7 @@ link_model() {
 }
 
 setup_model() {
-	step "4/6 Dictation model"
+	step "4/7 Dictation model"
 	if [[ $RUNTIME_OK != true ]]; then
 		say "No usable runtime, so no model can be checked; none is linked."
 		say "Rerun scripts/local.sh setup after installing the runtime."
@@ -303,10 +305,164 @@ setup_model() {
 	fi
 }
 
+# ─── Docling (PDF reading) ──────────────────────────────────────────────────
+# Optional (docs/docling.md): docling-serve in a uv venv beside the app's data,
+# with the PyTorch build for this host's GPU, and one Granite Docling V2 size
+# prefetched. The app never downloads; runtime.json is written last.
+
+DOCLING_CHECK="$REPO/scripts/docling-check.ts"
+DOCLING_SERVE_VERSION=1.42.0
+DOCLING_PINS=("docling-serve==$DOCLING_SERVE_VERSION" docling-slim==2.158.0 docling-jobkit==3.10.1 transformers==5.27.0)
+THEROCK_INDEX=https://stable.repo.amd.com/rocm/whl-next/
+TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
+KFD_NODES=/sys/class/kfd/kfd/topology/nodes
+
+docling_check() {
+	node "$DOCLING_CHECK" "$@" || true
+}
+
+# The first AMD GPU's target (gfx1151 from gfx_target_version 110501), or nothing.
+amd_gpu_target() {
+	local file version
+	for file in "$KFD_NODES"/*/properties; do
+		[[ -r $file ]] || continue
+		version="$(awk '$1 == "gfx_target_version" { print $2 }' "$file")"
+		[[ -n $version && $version != 0 ]] || continue
+		printf 'gfx%d%x%x\n' "$((version / 10000))" "$((version / 100 % 100))" "$((version % 100))"
+		return 0
+	done
+	return 0
+}
+
+# Run the venv's Python isolated from the shell's ROCm/CUDA library paths.
+docling_python() {
+	env -u LD_LIBRARY_PATH -u PYTHONPATH USE_HUB_KERNELS=NO MIOPEN_FIND_MODE=FAST "$1/bin/python" -I "${@:2}"
+}
+
+# Install PyTorch for this host into VENV; prints the GPU target on ROCm.
+docling_install_torch() {
+	local venv=$1 target
+	target="$(amd_gpu_target)"
+	if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+		say "NVIDIA GPU found: installing PyTorch with CUDA." >&2
+		uv pip install -q --python "$venv/bin/python" torch torchvision >&2 && return 0
+	elif [[ -n $target ]]; then
+		say "AMD GPU found ($target): installing PyTorch for ROCm from AMD's TheRock builds." >&2
+		if uv pip install -q --python "$venv/bin/python" --index-url "$THEROCK_INDEX" "torch[device-$target]" "torchvision[device-$target]" >&2; then
+			printf '%s' "$target"
+			return 0
+		fi
+		say "No ROCm build installed for $target; installing the CPU build instead." >&2
+	elif [[ $OS == darwin ]]; then
+		say "macOS: installing PyTorch (Apple GPU when available)." >&2
+		uv pip install -q --python "$venv/bin/python" torch torchvision >&2 && return 0
+	else
+		say "No supported GPU found: installing the CPU build of PyTorch." >&2
+	fi
+	uv pip install -q --python "$venv/bin/python" --extra-index-url "$TORCH_CPU_INDEX" torch torchvision >&2
+}
+
+# Which device torch can use, after a small test computation: rocm|cuda|mps|cpu.
+docling_accelerator() {
+	docling_python "$1" -c '
+import sys, torch
+try:
+    if torch.cuda.is_available():
+        x = torch.randn(1, 3, 64, 64, device="cuda")
+        torch.nn.functional.conv2d(x, torch.randn(8, 3, 3, 3, device="cuda")).sum().item()
+        print("rocm" if torch.version.hip else "cuda")
+    elif torch.backends.mps.is_available():
+        (torch.randn(64, 64, device="mps") @ torch.randn(64, 64, device="mps")).sum().item()
+        print("mps")
+    else:
+        print("cpu")
+except Exception as error:
+    print(f"The GPU failed a test computation ({error}); Docling will use the CPU.", file=sys.stderr)
+    print("cpu")
+'
+}
+
+docling_install_runtime() {
+	local runtime=$1 venv="$1/venv" pins gpu
+	rm -rf "$venv"
+	say "Creating the Python environment in $venv …"
+	uv venv -q --python 3.13 "$venv" || return 1
+	gpu="$(docling_install_torch "$venv")" || return 1
+	pins="$runtime/torch-pins.txt"
+	uv pip freeze --python "$venv/bin/python" | grep -E '^(torch|torchvision|triton)==' >"$pins" || return 1
+	say "Installing docling-serve $DOCLING_SERVE_VERSION …"
+	uv pip install -q --python "$venv/bin/python" --override "$pins" "${DOCLING_PINS[@]}" || return 1
+	printf '%s' "${gpu:--}" >"$runtime/gpu-target"
+}
+
+setup_docling() {
+	step "5/7 PDF reading (Docling)"
+	local result runtime models installed choice preset other target accelerator reuse=false
+	result="$(docling_check status "$DATA_DIR")"
+	runtime="$(json_get "$result" j.runtimeDir)"
+	models="$(json_get "$result" j.modelsDir)"
+	installed="$(json_get "$result" j.ok)"
+	say "Docling reads PDFs, scans included, on this computer when Mistral OCR is not available."
+	say "It installs docling-serve and PyTorch into $runtime (several GB)"
+	say "and the model you choose into $models."
+	if [[ $installed == true ]]; then
+		say "Installed: $(json_get "$result" j.label) on $(json_get "$result" j.device)."
+		say "  k) keep it"
+	elif [[ "$(json_get "$result" j.kind)" == unusable ]]; then
+		say "The existing install is not usable: $(json_get "$result" j.reason)"
+	fi
+	say "  1) Granite Docling V2 500M: faster, about 1 GB (about 4 s/page on a GPU, 30 s/page on a CPU)"
+	say "  2) Granite Docling V2 2B: most accurate, about 5 GB (about 13 s/page on a GPU)"
+	say "  s) skip: PDFs are read by Mistral OCR or built-in extraction"
+	if [[ $installed == true ]]; then choice="$(ask "Choice" k)"; else choice="$(ask "Choice" 1)"; fi
+	case "$choice" in
+	k | K)
+		[[ $installed == true ]] || die "nothing installed to keep"
+		return
+		;;
+	1) preset=granite_docling_v2_500m other=ibm-granite--granite-docling-v2-2b ;;
+	2) preset=granite_docling_v2_2b other=ibm-granite--granite-docling-v2-500m ;;
+	s | S)
+		say "Skipped."
+		return
+		;;
+	*) die "unknown choice: $choice" ;;
+	esac
+	if ! command -v uv >/dev/null; then
+		say "Docling needs uv to install (https://docs.astral.sh/uv/); skipped."
+		return
+	fi
+	mkdir -p "$runtime" "$models"
+	rm -f "$runtime/runtime.json"
+	if [[ -x $runtime/venv/bin/docling-serve && -r $runtime/gpu-target ]] &&
+		uv pip freeze --python "$runtime/venv/bin/python" 2>/dev/null | grep -qx "docling-serve==$DOCLING_SERVE_VERSION"; then
+		reuse=true
+		say "Reusing the installed docling-serve $DOCLING_SERVE_VERSION."
+	fi
+	if [[ $reuse != true ]] && ! docling_install_runtime "$runtime"; then
+		say "Installing Docling failed; see the output above. PDFs are read by Mistral OCR or built-in extraction."
+		return
+	fi
+	say "Downloading the model …"
+	if ! env -u LD_LIBRARY_PATH HF_HOME="$runtime/hf" "$runtime/venv/bin/docling-tools" models download -o "$models" "$preset"; then
+		say "Downloading the model failed; see the output above. Rerun setup to try again."
+		return
+	fi
+	rm -rf "${models:?}/$other"
+	target="$(cat "$runtime/gpu-target")"
+	accelerator="$(docling_accelerator "$runtime/venv")"
+	result="$(docling_check write "$DATA_DIR" "$preset" "$accelerator" "$target" "$DOCLING_SERVE_VERSION")"
+	if [[ "$(json_get "$result" j.ok)" == true ]]; then
+		say "Docling ready: $(json_get "$result" j.label) on $(json_get "$result" j.device)."
+	else
+		say "Docling is not usable: $(json_get "$result" j.reason)"
+	fi
+}
+
 ARTIFACT=""
 
 setup_build() {
-	step "5/6 Build"
+	step "6/7 Build"
 	say "This runs npm ci (reinstalls node_modules), npm run plugins:setup,"
 	say "npm run build, node scripts/build-server.mjs and electron-builder."
 	say "It takes a few minutes."
@@ -347,7 +503,7 @@ setup_build() {
 }
 
 setup_install() {
-	step "6/6 Install"
+	step "7/7 Install"
 	case "$PACKAGE" in
 	deb)
 		say "Installing $(basename "$ARTIFACT") with apt (asks for your password)."
@@ -388,6 +544,7 @@ cmd_setup() {
 	setup_tuple
 	setup_runtime
 	setup_model
+	setup_docling
 	setup_build
 	setup_install
 	say ""

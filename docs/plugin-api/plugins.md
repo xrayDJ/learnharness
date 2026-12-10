@@ -977,8 +977,9 @@ call<T = unknown>(operation: string, input?: unknown): Promise<T>;
 
 ### PluginFrontendContext documents
 
-Pure, in-memory PDF/UTF-8 conversion; no learning/model/storage side effects.
-Automatically activation-scoped; caller cancellation is optional and cooperative.
+PDF/UTF-8 conversion; no learning or storage side effects beyond Docling's
+local cache of PDF text. Automatically activation-scoped; caller cancellation
+is optional and cooperative.
 
 ```ts
 readonly documents: {
@@ -995,7 +996,8 @@ readonly documents: {
 ### PluginFrontendContext documents.toMarkdown
 
 Convert a browser File to Markdown plus notices without saving it. PDF
-signature/suffix selects PDF conversion (no OCR); otherwise strict UTF-8.
+signature/suffix selects PDF conversion (local Docling when installed, else
+built-in extraction without OCR); otherwise strict UTF-8.
 Busy, invalid, empty or over-limit input rejects with Error, never truncated
 success. Caller cancellation preserves signal.reason while activation is
 live; cancellation is cooperative, not a hard execution deadline.

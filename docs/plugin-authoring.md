@@ -498,9 +498,12 @@ preserves `AbortSignal.reason`. There is no backend documents member, public err
 DTO, path/URL/token input, or file-picker API. Use a native input and this helper, not
 `ctx.call` (which is JSON-only) or a private multipart route.
 
-- A `%PDF-` signature **or** `.pdf` suffix selects the native deterministic PDF engine
-  and page markers. Invalid PDFs do not fall back to text. Mixed image-only pages are
-  skipped with notices; all-image PDFs are refused distinctly from blank PDFs. No OCR.
+- A `%PDF-` signature **or** `.pdf` suffix selects PDF conversion with page markers.
+  When Docling (local PDF reading) is installed it reads every page on this computer, scans
+  included, and a notice names the model. Otherwise, or when Docling fails (a notice
+  says why), the native deterministic PDF engine converts the text layer: mixed
+  image-only pages are skipped with notices and all-image PDFs are refused distinctly
+  from blank PDFs. Invalid PDFs do not fall back to text. No cloud OCR.
 - Everything else is strict UTF-8, irrespective of extension/MIME. Binary, empty input
   and controls other than Tab/LF/CR are refused (other C0, DEL and C1). HTML/DOCX are
   not converted into semantic Markdown.
