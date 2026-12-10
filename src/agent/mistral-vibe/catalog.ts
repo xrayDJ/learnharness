@@ -111,13 +111,13 @@ let memo: { key: string; catalog: VibeCatalog } | undefined;
 /** Read-only, never throws. Memoized on path, size, mtime and the TTL day. */
 export function readVibeCatalog(file = vibeCatalogPath(), now = Date.now()): VibeCatalog {
 	let stat: fs.Stats;
-	try { stat = fs.statSync(file); } catch { return { state: "missing", models: [] }; }
+	try { stat = fs.statSync(/* turbopackIgnore: true */ file); } catch { return { state: "missing", models: [] }; }
 	const nowSeconds = Math.floor(now / 1000);
 	const fileKey = `${file}\0${stat.size}\0${stat.mtimeMs}`;
 	const key = `${fileKey}\0${Math.floor(nowSeconds / 3600)}`;
 	if (memo?.key === key) return memo.catalog;
 	let text: string;
-	try { text = fs.readFileSync(file, "utf8"); } catch { return { state: "unreadable", models: [], key: fileKey }; }
+	try { text = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8"); } catch { return { state: "unreadable", models: [], key: fileKey }; }
 	const catalog = { ...parseVibeCatalog(text, nowSeconds), key: fileKey };
 	memo = { key, catalog };
 	return catalog;

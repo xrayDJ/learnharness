@@ -45,7 +45,7 @@ function trustedSection(text: string): string {
 /** Whether Vibe's trust file lists the workspace as trusted. Never throws. */
 export function isVibeWorkspaceTrusted(workspace: string = vibeWorkspaceDir(), trustFile: string = vibeTrustFile()): boolean {
 	let text: string;
-	try { text = fs.readFileSync(trustFile, "utf8"); } catch { return false; }
+	try { text = fs.readFileSync(/* turbopackIgnore: true */ trustFile, "utf8"); } catch { return false; }
 	return trustedSection(text).includes(quoted(trustEntry(workspace)));
 }
 
@@ -56,7 +56,7 @@ export function isVibeWorkspaceTrusted(workspace: string = vibeWorkspaceDir(), t
  */
 export function removeVibeWorkspaceTrust(workspace: string = vibeWorkspaceDir(), trustFile: string = vibeTrustFile()): boolean {
 	let text: string;
-	try { text = fs.readFileSync(trustFile, "utf8"); } catch { return false; }
+	try { text = fs.readFileSync(/* turbopackIgnore: true */ trustFile, "utf8"); } catch { return false; }
 	const token = quoted(trustEntry(workspace));
 	const lines = text.split("\n");
 	let next: string | undefined;
@@ -69,8 +69,8 @@ export function removeVibeWorkspaceTrust(workspace: string = vibeWorkspaceDir(),
 		next = text.replace(`${token}, `, "").replace(`, ${token}`, "").replace(token, "");
 	}
 	if (next === undefined || next === text) return false;
-	const mode = fs.statSync(trustFile).mode & 0o777;
-	const temporary = path.join(path.dirname(trustFile), `.${path.basename(trustFile)}.learnharness-${process.pid}`);
+	const mode = fs.statSync(/* turbopackIgnore: true */ trustFile).mode & 0o777;
+	const temporary = path.join(/* turbopackIgnore: true */ path.dirname(trustFile), `.${path.basename(trustFile)}.learnharness-${process.pid}`);
 	fs.writeFileSync(temporary, next, { mode });
 	fs.renameSync(temporary, trustFile);
 	return true;
