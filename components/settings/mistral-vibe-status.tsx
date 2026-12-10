@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MISTRAL_VIBE_MINIMUM_VERSION, MISTRAL_VIBE_SUPPORTED_VERSIONS, unsupportedVibeMessage, type MistralVibeStatus, type UserSettings } from "@/src/core";
+import { MISTRAL_VIBE_MINIMUM_VERSION, unsupportedVibeMessage, type MistralVibeStatus, type UserSettings } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
@@ -130,7 +130,7 @@ export function MistralVibeInstallationStatus() {
 				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="mistral-vibe-check-again">Check again</Button>
 			</div>
 			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install Mistral Vibe and sign in by running <code>vibe</code> in your terminal, then select a Mistral Vibe model here.</strong> Only Mistral-hosted models from Vibe&apos;s own catalog are offered. LearnHarness starts Vibe when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version and Vibe&apos;s saved model list only—not authentication, model access, or quota. Vibe controls billing. LearnHarness runs Vibe with only its own tools and never changes Vibe&apos;s settings. Supports v{MISTRAL_VIBE_SUPPORTED_VERSIONS.join(", ")}.</p>
+			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version and Vibe&apos;s saved model list only—not authentication, model access, or quota. Vibe controls billing. LearnHarness runs Vibe with only its own tools and never changes Vibe&apos;s settings.</p>
 			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
 		</>}
 	</div>;
