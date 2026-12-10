@@ -139,7 +139,6 @@ test("the session runs patched, in an empty turn folder, with the tutor's prompt
 	const tools = JSON.parse(seen.env.VIBE_TOOLS!) as { [name: string]: { permission: string } };
 	assert.equal(tools.learnharness_ask_learner?.permission, "always");
 	assert.equal(tools.bash?.permission, "never");
-	assert.equal(tools.learnharness_view_image, undefined, "no view_image without older images");
 	const [server] = JSON.parse(seen.env.VIBE_MCP_SERVERS!) as Array<{ name: string; url: string; headers: { Authorization: string }; tool_timeout_sec: number }>;
 	assert.equal(server!.name, "learnharness");
 	assert.match(server!.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
@@ -181,7 +180,7 @@ test("schema-invalid arguments go back to the model and are never admitted", asy
 	assert.ok(text && text.type === "text" && text.text.startsWith("error: Validation failed"));
 });
 
-test("the newest learner message's images go inline; older ones become view_image markers the adapter answers", async (t) => {
+test("every image in the replayed history goes inline at its place; the bridge offers only LearnHarness's tools", async (t) => {
 	const dir = scratch(t);
 	const record = join(dir, "record.json");
 	const older = { type: "image" as const, data: Buffer.from("old").toString("base64"), mimeType: "image/png" };
@@ -191,24 +190,17 @@ test("the newest learner message's images go inline; older ones become view_imag
 		{ role: "assistant", content: [{ type: "text", text: "A cat." }], api: "x", provider: "x", model: "x", usage: VISION_USAGE(), stopReason: "stop", timestamp: 0 },
 		{ role: "user", content: [{ type: "text", text: "And this?" }, newest], timestamp: 0 },
 	];
-	const stream = createMistralVibeStreamFunction(fakeRunner([
-		{ listTools: true },
-		{ call: { name: "view_image", arguments: { id: 1 } } },
-		{ call: { name: "view_image", arguments: { id: 2 } } },
-	], record));
+	const stream = createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record));
 	const { message } = await collect(stream(VISION, context(messages, [ASK]), { sessionId: "s" }));
 	const seen = readRecord(record);
 	assert.deepEqual(seen.requests.find((request) => request.method === "session/prompt")!.params.prompt, [
-		{ type: "text", text: "[user]\nWhat is this?\n[image 1 — call view_image with id 1 to see it]\n\n[assistant]\nA cat.\n\n[user]\nAnd this?" },
+		{ type: "text", text: "[user]\nWhat is this?" },
+		{ type: "image", mimeType: "image/png", data: older.data },
+		{ type: "text", text: "\n\n[assistant]\nA cat.\n\n[user]\nAnd this?" },
 		{ type: "image", mimeType: "image/jpeg", data: newest.data },
 	]);
-	assert.equal((JSON.parse(seen.env.VIBE_TOOLS!) as { [name: string]: { permission: string } }).learnharness_view_image?.permission, "always");
-	assert.deepEqual(textOf(message), [
-		"ask_learner,view_image",
-		"result: <image image/png>",
-		"error: No image 2. This conversation has 1 image(s), numbered from 1.",
-	]);
-	assert.equal(message.stopReason, "stop", "view_image never surfaces as a tool call");
+	assert.deepEqual(Object.keys(JSON.parse(seen.env.VIBE_TOOLS!) as object).filter((name) => name.startsWith("learnharness_")), ["learnharness_ask_learner"]);
+	assert.deepEqual(textOf(message), ["ask_learner"]);
 });
 
 test("a lone message's images go inline and a text-only model gets an omission note instead", async (t) => {

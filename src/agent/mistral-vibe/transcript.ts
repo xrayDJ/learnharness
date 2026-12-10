@@ -1,53 +1,37 @@
 import type { ImageContent, Message, TextContent, Tool } from "@earendil-works/pi-ai";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 
-import { VIEW_IMAGE_TOOL } from "./constants.ts";
-
 /** An ACP prompt content block. */
 export type AcpPromptBlock = { type: "text"; text: string } | { type: "image"; mimeType: string; data: string };
 
 export type VibeInput = {
 	systemPrompt: string;
 	tools: Tool[];
-	/** The ACP prompt: the newest learner message's images inline, everything else as text. */
+	/** The ACP prompt: text, with every image inline at its place in the transcript. */
 	prompt: AcpPromptBlock[];
-	/** Older images the prompt refers to, numbered from 1, served by the adapter's view_image tool. */
-	images: ImageContent[];
 };
 
 type Part = string | ImageContent;
 
-/** Numbers every older image and renders a marker in its place. */
-class ImageTable {
-	readonly images: ImageContent[] = [];
+const IMAGE_OMITTED = "[image omitted: this model can't view images]";
 
-	constructor(private readonly canView: boolean) {}
-
-	marker(image: ImageContent): string {
-		if (!this.canView) return "[image omitted: this model can't view images]";
-		this.images.push(image);
-		const id = this.images.length;
-		return `[image ${id} — call ${VIEW_IMAGE_TOOL} with id ${id} to see it]`;
-	}
-}
-
-/** One message's content as parts: inline images stay images, the rest become markers. */
-function contentParts(content: string | (TextContent | ImageContent)[], table: ImageTable, inline: boolean): Part[] {
+/** One message's content as parts: images stay images, or become a marker for a text-only model. */
+function contentParts(content: string | (TextContent | ImageContent)[], canViewImages: boolean): Part[] {
 	if (typeof content === "string") return [content];
-	return content.map((block) => block.type === "text" ? block.text : inline ? block : table.marker(block));
+	return content.map((block) => block.type === "text" ? block.text : canViewImages ? block : IMAGE_OMITTED);
 }
 
 function labelled(label: string, parts: Part[]): Part[] {
 	return parts.length > 0 ? [`${label}\n`, ...parts] : [label];
 }
 
-function replayParts(message: Message, table: ImageTable, inline: boolean): Part[][] {
+function replayParts(message: Message, canViewImages: boolean): Part[][] {
 	switch (message.role) {
 		case "system":
 			return [];
 
 		case "user":
-			return [labelled("[user]", contentParts(message.content, table, inline))];
+			return [labelled("[user]", contentParts(message.content, canViewImages))];
 
 		case "assistant":
 			return message.content.flatMap((block) => {
@@ -58,7 +42,7 @@ function replayParts(message: Message, table: ImageTable, inline: boolean): Part
 
 		case "toolResult": {
 			const label = message.isError ? `[tool result ${message.toolName} error]` : `[tool result ${message.toolName}]`;
-			return [labelled(label, contentParts(message.content, table, false))];
+			return [labelled(label, contentParts(message.content, canViewImages))];
 		}
 	}
 }
@@ -93,21 +77,17 @@ function toBlocks(messages: Part[][]): AcpPromptBlock[] {
 
 /**
  * A lone first user message goes unlabelled; any longer history is replayed as labelled
- * text, like the Claude adapter. Only the newest learner message's images go inline; older
- * ones become markers the model can open with view_image, so long chats do not resend them.
+ * text with every image inline at its place, like the Claude adapter.
  */
 export function toVibeInput(messages: Message[], canViewImages: boolean): VibeInput {
 	const conversation = messages.filter((message) => message.role !== "system");
-	const table = new ImageTable(canViewImages);
-	const newestUser = conversation.findLastIndex((message) => message.role === "user");
 	const [first] = conversation;
 	const parts: Part[][] = conversation.length === 1 && first?.role === "user"
-		? [contentParts(first.content, table, canViewImages)]
-		: conversation.flatMap((message, index) => replayParts(message, table, canViewImages && index === newestUser));
+		? [contentParts(first.content, canViewImages)]
+		: conversation.flatMap((message) => replayParts(message, canViewImages));
 	return {
 		systemPrompt: getCurrentSystemPrompt(messages),
 		tools: getCurrentTools(messages),
 		prompt: toBlocks(parts),
-		images: table.images,
 	};
 }

@@ -15,7 +15,7 @@ import {
 	type Tool as McpTool,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { VIBE_BRIDGE_SERVER_NAME, VIEW_IMAGE_TOOL } from "./constants.ts";
+import { VIBE_BRIDGE_SERVER_NAME } from "./constants.ts";
 
 const LOOPBACK_HOST = "127.0.0.1";
 const TOKEN_BYTES = 32;
@@ -40,25 +40,12 @@ export type VibeToolBridge = {
 	close(): Promise<void>;
 };
 
-const VIEW_IMAGE_DEFINITION: McpTool = {
-	name: VIEW_IMAGE_TOOL,
-	description: "Shows you an image from this conversation. Images appear in the text as \"[image N — call view_image with id N to see it]\".",
-	inputSchema: { type: "object", properties: { id: { type: "integer", minimum: 1, description: "The image number N." } }, required: ["id"] },
-};
-
 function toMcpContent(block: TextContent | ImageContent): CallToolResult["content"][number] {
 	return block.type === "text" ? { type: "text", text: block.text } : { type: "image", data: block.data, mimeType: block.mimeType };
 }
 
 function toolError(text: string): CallToolResult {
 	return { content: [{ type: "text", text }], isError: true };
-}
-
-function viewImage(images: readonly ImageContent[], args: Record<string, unknown> | undefined): CallToolResult {
-	const id = args?.id;
-	const image = typeof id === "number" && Number.isSafeInteger(id) ? images[id - 1] : undefined;
-	if (!image) return toolError(`No image ${JSON.stringify(id)}. This conversation has ${images.length} image(s), numbered from 1.`);
-	return { content: [{ type: "image", data: image.data, mimeType: image.mimeType }] };
 }
 
 /** Held calls in arrival order; each settles when Pi returns its result. */
@@ -97,17 +84,14 @@ class ToolCallQueue {
 }
 
 // Low-level Server on purpose: pi tools carry JSON Schema that must reach the CLI unchanged.
-function createMcpServer(tools: Tool[], images: readonly ImageContent[], queue: ToolCallQueue, callbacks?: BridgeCallbacks): Server {
+function createMcpServer(tools: Tool[], queue: ToolCallQueue, callbacks?: BridgeCallbacks): Server {
 	const server = new Server({ name: VIBE_BRIDGE_SERVER_NAME, version: "1.0.0" }, { capabilities: { tools: {} } });
 	const offered: McpTool[] = tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.parameters as McpTool["inputSchema"] }));
-	if (images.length > 0) offered.push(VIEW_IMAGE_DEFINITION);
 
 	server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: offered }));
 
 	server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
 		const { name, arguments: args } = request.params;
-		// Adapter-internal: answered here, never admitted to the agent loop or saved history.
-		if (name === VIEW_IMAGE_TOOL && images.length > 0) return viewImage(images, args);
 		const tool = tools.find((candidate) => candidate.name === name);
 		if (!tool) {
 			const error = new McpError(ErrorCode.InvalidParams, "vibe CLI requested an undeclared harness tool");
@@ -188,13 +172,13 @@ export function toMcpServersEnv(port: number, authorization: string): string {
 	}]);
 }
 
-export async function createVibeToolBridge(tools: Tool[], images: readonly ImageContent[], callbacks?: BridgeCallbacks): Promise<VibeToolBridge> {
+export async function createVibeToolBridge(tools: Tool[], callbacks?: BridgeCallbacks): Promise<VibeToolBridge> {
 	const authorization = `Bearer ${randomBytes(TOKEN_BYTES).toString("hex")}`;
 	const queue = new ToolCallQueue();
-	const httpServer = createHttpServer(() => createMcpServer(tools, images, queue, callbacks), authorization);
+	const httpServer = createHttpServer(() => createMcpServer(tools, queue, callbacks), authorization);
 	const { port } = await listen(httpServer);
 
-	const names = [...tools.map((tool) => tool.name), ...(images.length > 0 ? [VIEW_IMAGE_TOOL] : [])];
+	const names = tools.map((tool) => tool.name);
 	return {
 		mcpServersEnv: toMcpServersEnv(port, authorization),
 		permissionNames: names.map((name) => `${VIBE_BRIDGE_SERVER_NAME}_${name}`),

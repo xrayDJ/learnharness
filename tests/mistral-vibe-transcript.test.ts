@@ -17,7 +17,7 @@ function messages(list: Message[]): Message[] {
 	return normalizeContext({ systemPrompt: "Tutor prompt", messages: list, tools: [] }).messages as Message[];
 }
 
-test("history replays as labelled text; images before the newest learner message become numbered markers", () => {
+test("history replays as labelled text with every image inline at its place, tool results included", () => {
 	const assistant: AssistantMessage = {
 		role: "assistant", content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "Show me." }, { type: "toolCall", id: "c1", name: "snap", arguments: { n: 1 } }],
 		api: "x", provider: "x", model: "x", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "toolUse", timestamp: 0,
@@ -28,21 +28,19 @@ test("history replays as labelled text; images before the newest learner message
 		{ role: "toolResult", toolCallId: "c1", toolName: "snap", content: [BLUE], isError: false, timestamp: 0 },
 	]), true);
 	assert.equal(input.systemPrompt, "Tutor prompt");
-	// The newest learner message is the first one here, so its image goes inline; the tool's image is older-style: a marker.
-	assert.deepEqual(input.images, [BLUE]);
 	assert.deepEqual(input.prompt, [
 		{ type: "text", text: "[user]\nLook" },
 		{ type: "image", mimeType: "image/png", data: RED.data },
-		{ type: "text", text: ["", "[assistant]\nShow me.", "[tool call snap] {\"n\":1}", "[tool result snap]\n[image 1 — call view_image with id 1 to see it]"].join("\n\n") },
+		{ type: "text", text: ["", "[assistant]\nShow me.", "[tool call snap] {\"n\":1}", "[tool result snap]\n"].join("\n\n") },
+		{ type: "image", mimeType: "image/jpeg", data: BLUE.data },
 	]);
 });
 
-test("a first message is unlabelled, and a text-only model gets omission notes and no image table", () => {
+test("a first message is unlabelled, and a text-only model gets omission notes", () => {
 	const first = toVibeInput(messages([{ role: "user", content: "hello", timestamp: 0 }]), true);
 	assert.deepEqual(first.prompt, [{ type: "text", text: "hello" }]);
 	const textOnly = toVibeInput(messages([{ role: "user", content: [RED, { type: "text", text: "?" }], timestamp: 0 }]), false);
 	assert.deepEqual(textOnly.prompt, [{ type: "text", text: "[image omitted: this model can't view images]\n?" }]);
-	assert.deepEqual(textOnly.images, []);
 });
 
 test("ACP output: message and thought chunks only, and the prompt result with cached reads apart", () => {
@@ -73,9 +71,9 @@ test("config option values come from a select option's entries", () => {
 });
 
 test("tool permissions: bridge tools always, every built-in never, bridge names win", () => {
-	const table = toVibeToolPermissions(["learnharness_ask", "learnharness_view_image"]);
+	const table = toVibeToolPermissions(["learnharness_ask", "learnharness_read"]);
 	for (const name of VIBE_BUILTIN_TOOLS) assert.equal(table[name]?.permission, "never", name);
 	assert.equal(table.learnharness_ask?.permission, "always");
-	assert.equal(table.learnharness_view_image?.permission, "always");
+	assert.equal(table.learnharness_read?.permission, "always");
 	assert.ok(VIBE_BUILTIN_TOOLS.includes("web_fetch") && VIBE_BUILTIN_TOOLS.includes("bash") && VIBE_BUILTIN_TOOLS.includes("run_typescript"));
 });

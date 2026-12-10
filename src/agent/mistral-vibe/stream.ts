@@ -430,7 +430,7 @@ async function startProcess(
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
 	const input = toVibeInput(context.messages, model.input.includes("image"));
 	let vibeProcess: VibeProcess | undefined;
-	const bridge = await createVibeToolBridge(input.tools, input.images, {
+	const bridge = await createVibeToolBridge(input.tools, {
 		onCall: () => vibeProcess?.flushAdmissions(),
 		onError: (error) => vibeProcess?.fail(error.message),
 		onCancel: (call) => vibeProcess?.cancelCall(call),

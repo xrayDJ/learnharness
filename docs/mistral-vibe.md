@@ -52,7 +52,7 @@ These are integration boundaries, **not an OS sandbox or a provider-policy certi
 
 ## Images
 
-Images in the **newest learner message** go to the model inline, as ACP image blocks. Older images in the replayed history become markers such as `[image 1 — call view_image with id 1 to see it]`, and the bridge offers an adapter-internal `view_image` tool that returns them, so a long chat does not resend every image each turn. These lookups never reach LearnHarness's agent loop or saved history. Tool results that contain images, such as `read` on a picture, reach the model directly.
+Files added in the chat box reach the model as paths, as for every provider, and the model opens them with LearnHarness's `read` tool; tool results that contain images reach the model directly. Image data already in the conversation (plugin submissions, and images from earlier tool results) is replayed **inline**, as ACP image blocks at its place in the transcript, like the [Claude Code](claude-code.md) adapter, so image-heavy chats resend those images each turn. A text-only model gets `[image omitted: this model can't view images]` instead.
 
 ## Streaming, questions, reuse, and cancellation
 
