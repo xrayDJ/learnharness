@@ -6,7 +6,7 @@ LearnHarness can read PDFs on this computer with IBM's [Docling](https://github.
 
 | Where | Order |
 | --- | --- |
-| Notes import, the PDF reading job | Mistral OCR (with a Mistral key) → Docling → built-in extraction |
+| Notes import, the PDF reading job | Mistral OCR (with a Mistral key, unless turned off in Settings) → Docling → built-in extraction |
 | Researcher's downloaded PDFs, plugin document conversion | Docling → built-in extraction |
 
 Each step falls back to the next when it is unavailable or fails, and the notice or activity line says why. Built-in extraction (pdfjs) reads only a PDF's text layer, so it cannot read scanned pages. pdfjs still counts pages and renders them when the tutor looks at figures (`pdf_render`).

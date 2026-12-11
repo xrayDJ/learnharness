@@ -562,6 +562,8 @@ export interface UserSettings {
 	claudeCode?: { enabled?: boolean };
 	/** Explicit app-wide opt-in for the Mistral Vibe CLI; absent/invalid is off. */
 	mistralVibe?: { enabled?: boolean };
+	/** Mistral OCR for PDF text when a Mistral key is set; absent/invalid is on (owner, 2026-12-12). */
+	mistralOcr?: { enabled?: boolean };
 	agent?: AgentSettings;
 	/** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
 	models?: ModelsSettings;
@@ -972,6 +974,12 @@ export function sanitizeUserSettings(raw: unknown): UserSettings | null {
 	if (r.mistralVibe !== undefined) {
 		const raw = r.mistralVibe;
 		out.mistralVibe = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+			&& typeof (raw as Record<string, unknown>).enabled === "boolean"
+			? { enabled: (raw as { enabled: boolean }).enabled } : {};
+	}
+	if (r.mistralOcr !== undefined) {
+		const raw = r.mistralOcr;
+		out.mistralOcr = raw !== null && typeof raw === "object" && !Array.isArray(raw)
 			&& typeof (raw as Record<string, unknown>).enabled === "boolean"
 			? { enabled: (raw as { enabled: boolean }).enabled } : {};
 	}

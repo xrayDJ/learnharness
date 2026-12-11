@@ -113,6 +113,11 @@ export function parseMistralVibeSettingsBody(body: unknown): SettingsBodyResult<
 	return parseClaudeCodeSettingsBody(body);
 }
 
+/** mistralOcr: PDF text through Mistral OCR; same shape as claudeCode, but empty means on. */
+export function parseMistralOcrSettingsBody(body: unknown): SettingsBodyResult<{ enabled?: boolean }> {
+	return parseClaudeCodeSettingsBody(body);
+}
+
 /** agent.models: only the six known background roles; each override's
  *  fields mirror ChatSettings (model pair + independent thinkingLevel). */
 function parseRoleOverride(value: unknown, role: string): { ok: true; override: RoleModelOverride } | { ok: false; error: string } {
@@ -545,6 +550,7 @@ export const SETTINGS_SECTIONS = {
 	dictation: parseDictationSettingsBody,
 	claudeCode: parseClaudeCodeSettingsBody,
 	mistralVibe: parseMistralVibeSettingsBody,
+	mistralOcr: parseMistralOcrSettingsBody,
 } as const;
 
 export type SettingsSectionName = keyof typeof SETTINGS_SECTIONS;

@@ -65,6 +65,6 @@ export function DoclingStatusSetting() {
 		<SettingsRow label="Docling" hint={<span role="status">{busy ? "Checking…" : doclingStatusLabel(status)}</span>}>
 			<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="docling-check-again">Check again</Button>
 		</SettingsRow>
-		<p className="text-[11px] leading-relaxed text-muted-foreground/70">PDF text comes from Mistral OCR when a Mistral key is set, otherwise from Docling on this computer, otherwise from built-in text extraction, which can&apos;t read scanned pages.</p>
+		<p className="text-[11px] leading-relaxed text-muted-foreground/70">PDF text comes from Mistral OCR when a Mistral key is set and Mistral OCR is on, otherwise from Docling on this computer, otherwise from built-in text extraction, which can&apos;t read scanned pages.</p>
 	</div>;
 }

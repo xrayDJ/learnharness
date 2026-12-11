@@ -40,6 +40,7 @@ import { SubscriptionConnections } from "./subscription-connections.tsx";
 import { ClaudeCodeInstallationStatus } from "./claude-code-status.tsx";
 import { MistralVibeInstallationStatus } from "./mistral-vibe-status.tsx";
 import { DoclingStatusSetting } from "./docling-status.tsx";
+import { MistralOcrSetting } from "./mistral-ocr-setting.tsx";
 import { ProviderMenuList } from "./model-menu.tsx";
 import { useInteractionLayer, useInteractionLayers, useOptionalInteractionLayers } from "@/components/interaction-layers";
 import { isInteractionScopeEligible } from "@/components/plugin-input-focus";
@@ -664,6 +665,7 @@ export function KeysSection({
 				</>}
 			</SettingsGroup>
 			<SettingsGroup label="PDF reading" testid="group-pdf-reading">
+				{statuses?.some((status) => status.id === "MISTRAL_API_KEY" && status.present) && <MistralOcrSetting />}
 				<DoclingStatusSetting />
 			</SettingsGroup>
 			<SettingsGroup label="Search" testid="group-search">

@@ -80,6 +80,42 @@ test("Providers is the first/default page; General closes the native group befor
  assert.equal(parseHTML(html).document.querySelector('[data-testid="settings-nav-keys"]')?.textContent, "Providers");
 });
 
+test("PDF reading shows the Mistral OCR toggle only while a Mistral key is saved, and saves it", async () => {
+ const puts: unknown[] = [];
+ let mistralKey = false;
+ let stored: { enabled?: boolean } | undefined;
+ globalThis.fetch = (async (url: string, init?: RequestInit) => {
+  if (url === "/api/claude-code") return Response.json({ state: "not-found", version: null, minimumVersion: "2.1.259" });
+  if (url === "/api/docling") return Response.json({ state: "not-installed", model: null, device: null, reason: null, running: false });
+  if (url === "/api/settings/mistralOcr") {
+   stored = JSON.parse(String(init?.body));
+   puts.push(stored);
+   return Response.json({ settings: { version: 1, mistralOcr: stored } });
+  }
+  if (url === "/api/settings") return Response.json({ settings: { version: 1, dictation: { engine: "deepgram" }, ...(stored ? { mistralOcr: stored } : {}) }, dictationEngine: "deepgram" });
+  assert.equal(url, "/api/keys");
+  return Response.json({ providers: [{ id: "mistral", envVar: "MISTRAL_API_KEY", label: "Mistral" }],
+   keys: mistralKey ? [{ id: "MISTRAL_API_KEY", info: null, present: true, masked: "…wxyz", source: "file", shadowedByEnv: false }] : [] });
+ }) as typeof fetch;
+ const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); }); };
+
+ fixture(); await mount(<KeysSection />); await settle();
+ assert.equal(document.querySelector('[data-testid="mistral-ocr-row"]'), null, "no key, no toggle");
+ assert.match(byTest("group-pdf-reading").textContent ?? "", /when a Mistral key is set and Mistral OCR is on/);
+ await act(async () => root?.unmount());
+
+ mistralKey = true;
+ fixture(); await mount(<KeysSection />); await settle();
+ const row = byTest("mistral-ocr-row");
+ assert.match(row.textContent ?? "", /Mistral OCR/);
+ assert.match(row.textContent ?? "", /Read PDFs with Mistral's OCR service\. Off: Docling or built-in extraction\./);
+ const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+ assert.equal(toggle.getAttribute("aria-checked"), "true", "on by default");
+ await act(async () => toggle.click()); await settle();
+ assert.deepEqual(puts, [{ enabled: false }]);
+ assert.equal(byTest("mistral-ocr-row").querySelector('[role="switch"]')!.getAttribute("aria-checked"), "false");
+});
+
 test("Providers has six ordered sections including External CLI and PDF reading; unknown variables stay masked/read-only at the end of Model API keys", async () => {
  globalThis.fetch = async (url) => {
   if (url === "/api/claude-code") return Response.json({ state: "not-found", version: null, minimumVersion: "2.1.259" });

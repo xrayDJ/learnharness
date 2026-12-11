@@ -12,6 +12,7 @@
 import type { PdfPage } from "../agent/subagents/pdf-markdown.ts";
 import { convertPdf, pdfPageCount } from "../agent/subagents/pdf-ops.ts";
 import { getMistralOcr, mistralOcrEnabled } from "../agent/subagents/mistral-ocr.ts";
+import { mistralOcrAllowed } from "./mistral-ocr-setting.ts";
 import { doclingEnabled, getDocling } from "../agent/docling/reader.ts";
 
 export type ImportPdfConversion =
@@ -43,7 +44,7 @@ export async function convertPdfForImport(
 	const signal = options?.signal;
 	let ocrFailure: string | undefined;
 	let doclingFailure: string | undefined;
-	const useOcr = mistralOcrEnabled();
+	const useOcr = mistralOcrEnabled() && mistralOcrAllowed();
 	const useDocling = doclingEnabled();
 	let pageCount: number | undefined;
 	if (useOcr || useDocling) {

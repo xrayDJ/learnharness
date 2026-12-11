@@ -90,6 +90,9 @@ export interface JobRunnerDeps {
 	 *  reports it as recoverable text). Absent seam (tests) reads the same;
 	 *  research dispatch and web_fetch do not require search credentials. */
 	searchProvider?: () => SearchProvider | null;
+	/** Settings → PDF reading → Mistral OCR, read fresh per PDF job (the agent
+	 *  layer may not read the settings store). Absent = on. */
+	mistralOcrAllowed?: () => boolean;
 	/** Key-presence gate (provider-key interlude, 2026-09-25): given the
 	 *  resolved engine's provider + the kind's slot tier, return the
 	 *  refusal envelope when the provider's key is missing (null = run).
@@ -534,6 +537,7 @@ export function createJobRunner(deps: JobRunnerDeps): JobRunner {
 				chatId: loop.chatId,
 				onUsage: (usage) => loop.onUsage(piUsageToStep(usage)),
 				onActivity: (line) => jobStore.updateJob(jobId, { activity: line }),
+				mistralOcr: deps.mistralOcrAllowed?.() ?? true,
 			},
 			);
 			if (isPdfFailure(result) && stillRunning(jobId))

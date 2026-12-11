@@ -118,6 +118,17 @@ describe("pdf job × Docling", () => {
 		assert.match(seen[2]!, /DOCLING page 2/);
 	});
 
+	it("with Mistral OCR turned off in Settings, a keyed job goes straight to Docling", async () => {
+		process.env.MISTRAL_API_KEY = "test-key";
+		let ocrCalls = 0;
+		mistralOcrOverride.current = { async ocrPdf() { ocrCalls++; throw new Error("unused"); } };
+		doclingOverride.current = fakeDocling();
+		const seen: string[] = [];
+		await runPdfReaderAgent({ path: source, question: "Gauss?" }, { engine: captureEngine(steps(), seen), mistralOcr: false });
+		assert.equal(ocrCalls, 0);
+		assert.match(seen[2]!, /DOCLING page 2/);
+	});
+
 	it("falls back to pdfjs text when Docling fails, and says why", async () => {
 		delete process.env.MISTRAL_API_KEY;
 		doclingOverride.current = failingDocling;

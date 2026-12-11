@@ -80,6 +80,8 @@ export interface PdfReaderOptions {
 	maxIterations?: number;
 	/** Debug: raw provider-event recording key (LH_PROVIDER_EVENTS=1). */
 	chatId?: string;
+	/** Settings → PDF reading → Mistral OCR; absent = on. The key still gates it. */
+	mistralOcr?: boolean;
 }
 
 export interface PdfReaderInput extends PdfToolInput {}
@@ -236,7 +238,7 @@ export async function runPdfReaderAgent(
 	// the plain text layer instead of killing the read. pdf_render keeps the
 	// vision path untouched.
 	const ocr: PdfTextLayer | null = await readPdfTextLayer(pdfPath, {
-		mistral: true,
+		mistral: opts.mistralOcr ?? true,
 		signal: opts.abortSignal,
 		onActivity: opts.onActivity,
 	});
