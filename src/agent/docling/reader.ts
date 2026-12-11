@@ -14,11 +14,12 @@ import { doclingServer, type DoclingServer } from "./server.ts";
  * instant. One conversion at a time (one GPU). A cancelled read kills the
  * server: docling-serve cannot cancel a running task.
  *
- * The model sometimes writes broken markup for a page, and docling-serve then
- * rejects the whole document without saying which page (owner decision,
- * 2026-12-11): the failing range is halved until the bad pages stand alone,
- * keeping every half that converts; a lone page gets PAGE_TRIES tries, then
- * the built-in extraction's text, and the result names it.
+ * The model sometimes writes broken markup for a page (owner decision,
+ * 2026-12-11: retry only the pages that fail). docling-serve then answers
+ * partial_success with the other pages and names the bad one (page_no): only
+ * that page is converted again. A failure that names no page halves the range
+ * until the bad pages stand alone. A lone page gets PAGE_TRIES tries, then the
+ * built-in extraction's text, and the result names it.
  */
 
 /** docling-serve trims the blank lines around it, so the split matches the line itself. */
@@ -146,7 +147,10 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 	type Client = Parameters<Parameters<DoclingServer["use"]>[2]>[0]["client"];
 
 	/** One docling-serve conversion of pages from..to, split per page. */
-	async function convertRange(client: Client, plan: DoclingPlan, data: Uint8Array, from: number, to: number, signal: AbortSignal | undefined): Promise<DoclingPageText[]> {
+	/** The pages that converted, and the pages Docling named as failed (their text is missing). */
+	type RangeResult = { pages: DoclingPageText[]; failed: number[]; reason: string };
+
+	async function convertRange(client: Client, plan: DoclingPlan, data: Uint8Array, from: number, to: number, signal: AbortSignal | undefined): Promise<RangeResult> {
 		const job = await client.submitBinary(
 			{ data: data.slice(), filename: "document.pdf", contentType: "application/pdf" },
 			{
@@ -166,12 +170,23 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 		if (status.task_status !== "success") {
 			throw new DoclingConversionError(`Docling failed: ${status.error_message || status.failure?.message || status.task_status}`);
 		}
-		const raw = await client.getRawResult<{ status?: string; errors?: Array<{ error_message?: string }>; document?: { md_content?: string | null } }>(job.taskId, { signal });
+		const raw = await client.getRawResult<{ status?: string; errors?: Array<{ error_message?: string; page_no?: number | null }>; document?: { md_content?: string | null } }>(job.taskId, { signal });
+		const reason = raw.errors?.map((error) => error.error_message).filter(Boolean).join("; ");
+		const markdown = raw.document?.md_content ?? "";
+		if (raw.status === "partial_success") {
+			// Every error names its page and the other pages arrived: keep them, retry only those.
+			const bad = new Set(raw.errors?.map((error) => error.page_no));
+			const named = raw.errors?.length && [...bad].every((page) => Number.isInteger(page) && page! >= from && page! <= to);
+			const pieces = named ? markdown.split(PAGE_BREAK_LINE) : [];
+			if (named && pieces.length === to - from + 1 - bad.size) {
+				const numbers = Array.from({ length: to - from + 1 }, (_, i) => from + i).filter((page) => !bad.has(page));
+				return { pages: numbers.map((number, i) => ({ number, markdown: pieces[i]!.trim() })), failed: [...bad] as number[], reason: reason ?? "" };
+			}
+		}
 		if (raw.status !== "success") {
-			const reason = raw.errors?.map((error) => error.error_message).filter(Boolean).join("; ");
 			throw new DoclingConversionError(`Docling could not convert the document${reason ? `: ${reason}` : ` (${raw.status ?? "no status"})`}`);
 		}
-		return splitDoclingPages(raw.document?.md_content ?? "", to - from + 1).map((page) => ({ ...page, number: page.number + from - 1 }));
+		return { pages: splitDoclingPages(markdown, to - from + 1).map((page) => ({ ...page, number: page.number + from - 1 })), failed: [], reason: "" };
 	}
 
 	async function convertNow(plan: DoclingPlan, data: Uint8Array, pageCount: number, signal: AbortSignal | undefined): Promise<DoclingDocumentText> {
@@ -184,10 +199,12 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 				const text = new Map<number, string>();
 				const failed: number[] = [];
 				let firstFailure: unknown;
-				// Halve a failing range until its bad pages stand alone; a lone page gets PAGE_TRIES tries.
+				// A failing page Docling names is retried alone, PAGE_TRIES tries in all. A failure
+				// that names no page halves the range until the bad pages stand alone.
 				const read = async (from: number, to: number, tries: number): Promise<void> => {
+					let result: RangeResult;
 					try {
-						for (const page of await convertRange(client, plan, data, from, to, signal)) text.set(page.number, page.markdown);
+						result = await convertRange(client, plan, data, from, to, signal);
 					} catch (error) {
 						if (!(error instanceof DoclingConversionError) || signal?.aborted) throw error;
 						firstFailure ??= error;
@@ -199,6 +216,13 @@ export function createDoclingReader(deps: DoclingReaderDeps = {}): DoclingReader
 						const middle = Math.floor((from + to) / 2);
 						await read(from, middle, 1);
 						await read(middle + 1, to, 1);
+						return;
+					}
+					for (const page of result.pages) text.set(page.number, page.markdown);
+					if (result.failed.length > 0) firstFailure ??= new DoclingConversionError(`Docling could not convert the document: ${result.reason}`);
+					for (const page of result.failed) {
+						if (from === to ? tries >= PAGE_TRIES : PAGE_TRIES <= 1) failed.push(page);
+						else await read(page, page, from === to ? tries + 1 : 2);
 					}
 				};
 				await read(1, pageCount, 1);

@@ -247,7 +247,7 @@ describe("Docling reader", () => {
 	});
 
 	/** A server on which each page in `bad` breaks every conversion containing it, `bad.get(page)` times. */
-	function flakyDocling(bad: Map<number, number>) {
+	function flakyDocling(bad: Map<number, number>, options: { named?: boolean } = {}) {
 		const ranges: Array<[number, number]> = [];
 		const client = {
 			async submitBinary(_source: unknown, request: { options: { page_range: [number, number] } }) {
@@ -257,12 +257,21 @@ describe("Docling reader", () => {
 			async waitForCompletion() { return { task_status: "success" }; },
 			async getRawResult(taskId: string) {
 				const [from, to] = ranges[Number(taskId)]!;
-				const broken = [...bad].find(([page, left]) => page >= from && page <= to && left > 0);
-				if (broken) {
-					bad.set(broken[0], broken[1] - 1);
+				const broken = [...bad].filter(([page, left]) => page >= from && page <= to && left > 0);
+				for (const [page, left] of broken) bad.set(page, left - 1);
+				if (broken.length && !options.named) {
 					return { status: "failure", errors: [{ error_message: "DoclangDeserializer failed: Invalid DocLang XML" }], document: { md_content: "" } };
 				}
-				const pages = Array.from({ length: to - from + 1 }, (_, i) => `Docling ${from + i}`);
+				// Like docling-serve: the failing pages are left out and named in the errors.
+				const failing = new Set(broken.map(([page]) => page));
+				const pages = Array.from({ length: to - from + 1 }, (_, i) => from + i).filter((page) => !failing.has(page)).map((page) => `Docling ${page}`);
+				if (failing.size) {
+					return {
+						status: "partial_success",
+						errors: [...failing].map((page) => ({ error_message: "DoclangDeserializer failed: Invalid DocLang XML", page_no: page })),
+						document: { md_content: pages.join("\n<!-- lh-docling-page-break -->\n") },
+					};
+				}
 				return { status: "success", document: { md_content: pages.join("\n<!-- lh-docling-page-break -->\n") } };
 			},
 		};
@@ -277,7 +286,21 @@ describe("Docling reader", () => {
 		cacheDir,
 	});
 
-	it("halves a failing document until the bad page stands alone, keeping every half that converts", async () => {
+	it("keeps the pages a partial conversion returned and retries only the pages Docling named", async () => {
+		const fake = flakyDocling(new Map([[3, 2], [6, 99]]), { named: true });
+		const result = await flakyReader(fake).convertPdf(new Uint8Array([4]), { pageCount: 8 });
+		assert.deepEqual(fake.ranges, [[1, 8], [3, 3], [3, 3], [6, 6], [6, 6]]);
+		assert.deepEqual(result.pages.map((page) => page.markdown), ["Docling 1", "Docling 2", "Docling 3", "Docling 4", "Docling 5", "builtin 6", "Docling 7", "Docling 8"]);
+		assert.deepEqual(result.builtinPages, [6]);
+	});
+
+	it("fails the whole read when every page fails, named or not", async () => {
+		const fake = flakyDocling(new Map([[1, 99]]), { named: true });
+		await assert.rejects(flakyReader(fake).convertPdf(new Uint8Array([5]), { pageCount: 1 }), /Invalid DocLang XML/);
+		assert.equal(fake.ranges.length, 3);
+	});
+
+	it("halves a failing document that names no page until the bad page stands alone, keeping every half that converts", async () => {
 		const fake = flakyDocling(new Map([[3, 3]]));
 		const result = await flakyReader(fake).convertPdf(new Uint8Array([1]), { pageCount: 8 });
 		assert.deepEqual(fake.ranges, [[1, 8], [1, 4], [1, 2], [3, 4], [3, 3], [4, 4], [5, 8]]);

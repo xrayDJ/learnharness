@@ -43,7 +43,7 @@ LearnHarness starts its own docling-serve when the first PDF needs it, and talks
 - **Private:** it listens on `127.0.0.1` with a random key per start; its web UI, API docs and remote services are off. It runs offline (`HF_HUB_OFFLINE=1`) on the downloaded weights and never downloads anything.
 - **One PDF at a time,** the whole document in one conversion. The text is saved by the PDF's content hash in `<app data>/data/cache/docling/<model>/`, so the same PDF is instant next time.
 - **Blank pages:** a page on which nothing is drawn gets empty text, because the model can invent text for an empty page.
-- **Failing pages:** the model sometimes writes broken markup for a page, and docling-serve then rejects the whole document without saying which page. LearnHarness splits the failing range in half and converts each half, keeping halves that succeed, until the bad pages stand alone. A lone page gets 3 tries; after that its text comes from built-in extraction, and the notice names it (for example "Page 3 came from built-in extraction.").
+- **Failing pages:** the model sometimes writes broken markup for a page (in tests, a diagram). docling-serve then returns the other pages and names the bad one, and only that page is converted again, up to 3 tries in all; after that its text comes from built-in extraction, and the notice names it (for example "Page 3 came from built-in extraction."). If a failure names no page, LearnHarness splits the range in half until the bad pages stand alone.
 - **Cancelling** a read stops docling-serve (it cannot cancel a conversion); the next PDF starts a new one.
 - It stops after 10 minutes without work, and when LearnHarness quits.
 
