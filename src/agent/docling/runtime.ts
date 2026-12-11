@@ -17,9 +17,11 @@ import path from "node:path";
  * `LH_DOCLING=0` turns Docling off without uninstalling it.
  */
 
+/** pageBatchSize: pages the model reads at once (owner decision, 2026-12-12: 16 for
+ *  500M, about 2.5x faster than docling's default 4 on a 15-page paper; 4 for 2B). */
 export const DOCLING_PRESETS = {
-	granite_docling_v2_500m: { label: "Granite Docling V2 500M", repo: "ibm-granite/granite-docling-v2-500m" },
-	granite_docling_v2_2b: { label: "Granite Docling V2 2B", repo: "ibm-granite/granite-docling-v2-2b" },
+	granite_docling_v2_500m: { label: "Granite Docling V2 500M", repo: "ibm-granite/granite-docling-v2-500m", pageBatchSize: 16 },
+	granite_docling_v2_2b: { label: "Granite Docling V2 2B", repo: "ibm-granite/granite-docling-v2-2b", pageBatchSize: 4 },
 } as const;
 export type DoclingPreset = keyof typeof DOCLING_PRESETS;
 

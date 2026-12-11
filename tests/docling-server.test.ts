@@ -85,6 +85,8 @@ describe("doclingServerEnv", () => {
 		assert.equal(env.DOCLING_SERVE_ARTIFACTS_PATH, "/u/models/docling");
 		assert.equal(env.DOCLING_SERVE_ENG_LOC_NUM_WORKERS, "1");
 		assert.equal(env.DOCLING_DEVICE, undefined, "the GPU setup saw is used");
+		assert.equal(env.DOCLING_PERF_PAGE_BATCH_SIZE, "16", "500M reads 16 pages at once");
+		assert.equal(doclingServerEnv({ ...PLAN, preset: "granite_docling_v2_2b", label: "Granite Docling V2 2B" }, "key", {}).DOCLING_PERF_PAGE_BATCH_SIZE, "4");
 		assert.equal(doclingServerEnv({ ...PLAN, accelerator: "cpu", gpuTarget: null }, "key", {}).DOCLING_DEVICE, "cpu");
 	});
 });

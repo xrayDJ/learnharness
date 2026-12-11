@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
 import { DoclingClient } from "@docling/docling-client";
-import type { DoclingPlan } from "./runtime.ts";
+import { DOCLING_PRESETS, type DoclingPlan } from "./runtime.ts";
 
 /**
  * The one docling-serve LearnHarness runs (owner decisions, 2026-12-10/11):
@@ -77,6 +77,7 @@ export function doclingServerEnv(plan: DoclingPlan, apiKey: string, parent: Reco
 		DOCLING_SERVE_SCRATCH_PATH: path.join(/* turbopackIgnore: true */ plan.runtimeDir, "scratch"),
 		DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1",
 		DOCLING_SERVE_LOAD_MODELS_AT_BOOT: "false",
+		DOCLING_PERF_PAGE_BATCH_SIZE: String(DOCLING_PRESETS[plan.preset].pageBatchSize),
 		// Setup records cpu when torch saw no GPU or the GPU failed its check.
 		...(plan.accelerator === "cpu" ? { DOCLING_DEVICE: "cpu" } : {}),
 	};
