@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { DoclingClient } from "@docling/docling-client";
 import { DOCLING_PRESETS, type DoclingPlan } from "./runtime.ts";
@@ -51,7 +52,17 @@ interface Running {
 	device: string | null;
 }
 
-export function doclingServerEnv(plan: DoclingPlan, apiKey: string, parent: Record<string, string | undefined>): Record<string, string> {
+/** Pages read at once: the model's batch on a GPU, docling's default 4 on a CPU (owner decision, 2026-12-12). */
+export function doclingPageBatchSize(plan: Pick<DoclingPlan, "preset" | "accelerator">): number {
+	return plan.accelerator === "cpu" ? 4 : DOCLING_PRESETS[plan.preset].pageBatchSize;
+}
+
+/** CPU-only installs leave 2 logical cores free so the computer stays usable (owner decision, 2026-12-12). */
+export function doclingCpuThreads(cpus: number): number {
+	return Math.max(1, cpus - 2);
+}
+
+export function doclingServerEnv(plan: DoclingPlan, apiKey: string, parent: Record<string, string | undefined>, cpus = os.availableParallelism()): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(parent)) {
 		if (value !== undefined && !DROPPED_ENV.test(key)) env[key] = value;
@@ -77,9 +88,12 @@ export function doclingServerEnv(plan: DoclingPlan, apiKey: string, parent: Reco
 		DOCLING_SERVE_SCRATCH_PATH: path.join(/* turbopackIgnore: true */ plan.runtimeDir, "scratch"),
 		DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1",
 		DOCLING_SERVE_LOAD_MODELS_AT_BOOT: "false",
-		DOCLING_PERF_PAGE_BATCH_SIZE: String(DOCLING_PRESETS[plan.preset].pageBatchSize),
-		// Setup records cpu when torch saw no GPU or the GPU failed its check.
-		...(plan.accelerator === "cpu" ? { DOCLING_DEVICE: "cpu" } : {}),
+		DOCLING_PERF_PAGE_BATCH_SIZE: String(doclingPageBatchSize(plan)),
+		// Setup records cpu when torch saw no GPU or the GPU failed its check. PyTorch
+		// takes its thread count from OMP_NUM_THREADS; docling's own models from DOCLING_NUM_THREADS.
+		...(plan.accelerator === "cpu"
+			? { DOCLING_DEVICE: "cpu", OMP_NUM_THREADS: String(doclingCpuThreads(cpus)), DOCLING_NUM_THREADS: String(doclingCpuThreads(cpus)) }
+			: {}),
 	};
 }
 

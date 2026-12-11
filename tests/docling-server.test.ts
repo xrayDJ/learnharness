@@ -87,7 +87,13 @@ describe("doclingServerEnv", () => {
 		assert.equal(env.DOCLING_DEVICE, undefined, "the GPU setup saw is used");
 		assert.equal(env.DOCLING_PERF_PAGE_BATCH_SIZE, "16", "500M reads 16 pages at once");
 		assert.equal(doclingServerEnv({ ...PLAN, preset: "granite_docling_v2_2b", label: "Granite Docling V2 2B" }, "key", {}).DOCLING_PERF_PAGE_BATCH_SIZE, "4");
-		assert.equal(doclingServerEnv({ ...PLAN, accelerator: "cpu", gpuTarget: null }, "key", {}).DOCLING_DEVICE, "cpu");
+		const cpu = doclingServerEnv({ ...PLAN, accelerator: "cpu", gpuTarget: null }, "key", { OMP_NUM_THREADS: "99" }, 12);
+		assert.equal(cpu.DOCLING_DEVICE, "cpu");
+		assert.equal(cpu.DOCLING_PERF_PAGE_BATCH_SIZE, "4", "16 pages at once was never measured on a CPU");
+		assert.equal(cpu.OMP_NUM_THREADS, "10", "two logical cores stay free");
+		assert.equal(cpu.DOCLING_NUM_THREADS, "10");
+		assert.equal(doclingServerEnv({ ...PLAN, accelerator: "cpu", gpuTarget: null }, "key", {}, 2).OMP_NUM_THREADS, "1");
+		assert.equal(env.OMP_NUM_THREADS, undefined, "a GPU install leaves PyTorch's threads alone");
 	});
 });
 
