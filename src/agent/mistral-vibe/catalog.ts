@@ -16,7 +16,8 @@ const PLACEHOLDER_MAX_TOKENS = 32_768;
 export interface VibeCatalog {
 	state: MistralVibeCatalogState;
 	models: Model<Api>[];
-	/** Identifies the cache file version read (path, size, mtime); absent when there is no file. */
+	/** What a probe of Vibe's model list depends on: the cache file's and config.toml's path, size and mtime.
+	 *  Absent when there is no cache file. */
 	key?: string;
 }
 
@@ -31,6 +32,11 @@ export function vibeCatalogPath(env: NodeJS.ProcessEnv = process.env, homeDir = 
 	return path.join(vibeHome(env, homeDir), "model_catalog_cache.json");
 }
 
+/** Vibe's own settings, whose `[[models]]` decide which models it lists. */
+export function vibeConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir = os.homedir()): string {
+	return path.join(vibeHome(env, homeDir), "config.toml");
+}
+
 type CatalogEntry = {
 	id?: unknown;
 	label?: unknown;
@@ -42,11 +48,50 @@ type CatalogEntry = {
 
 const THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** Catalog `reasoning` wire values → pi levels. "none" is Vibe's off level; a level the model does not list is unsupported. */
+/** Reasoning wire values → pi levels. Off is "none" in the catalog and "off" among Vibe's own level names; a level
+ *  the model does not list is unsupported. */
 export function toThinkingLevelMap(reasoning: readonly string[]): ThinkingLevelMap {
-	const map: ThinkingLevelMap = { off: reasoning.includes("none") ? "off" : null };
+	const map: ThinkingLevelMap = { off: reasoning.includes("none") || reasoning.includes("off") ? "off" : null };
 	for (const level of THINKING_LEVELS) map[level] = reasoning.includes(level) ? level : null;
 	return map;
+}
+
+/** A model Vibe lists in its `model` option that its catalog cache does not describe (one added to config.toml). */
+export interface VibeListModel {
+	/** The name Vibe selects the model by: the `model` option's value. */
+	alias: string;
+	/** The name Vibe shows for it. */
+	name: string;
+	/** The name Vibe sends the provider (the option's description). */
+	modelName: string;
+	/** Vibe's own thinking level names for the model; empty when Vibe reported none. */
+	thinkingLevels: string[];
+}
+
+/** Vibe 3.2.2's own assumption for a model neither its catalog nor its known-model table knows
+ *  (DEFAULT_CONTEXT_WINDOW): what LearnHarness assumes when it has nothing better. */
+export const VIBE_UNLISTED_MODEL_CONTEXT_WINDOW = 262_144;
+
+/** The context windows Mistral's API documentation states (docs.mistral.ai/models/<model name>) for models its
+ *  catalog may not list yet. Its "1M" is 1,048,576, the size the catalog reports. */
+export const DOCUMENTED_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([["zai-glm-5-4", 1_048_576]]);
+
+/** One Vibe-run model: Pi-required placeholders, not prices, since Vibe's own auth decides charges. */
+function toModel(fields: { id: string; name: string; images: boolean; reasoning: string[]; context: number }): Model<Api> {
+	const thinks = fields.reasoning.some((value) => value !== "none" && value !== "off");
+	return {
+		id: fields.id,
+		name: fields.name,
+		api: MISTRAL_VIBE_API,
+		provider: MISTRAL_VIBE_PROVIDER,
+		baseUrl: "",
+		input: fields.images ? ["text", "image"] : ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		reasoning: thinks,
+		...(thinks ? { thinkingLevelMap: toThinkingLevelMap(fields.reasoning) } : {}),
+		contextWindow: fields.context,
+		maxTokens: Math.min(PLACEHOLDER_MAX_TOKENS, fields.context),
+	};
 }
 
 /** One Mistral-served catalog entry as a pi model, or null when it cannot drive a LearnHarness turn. */
@@ -59,21 +104,26 @@ export function toVibeModel(entry: CatalogEntry): Model<Api> | null {
 	if (typeof context !== "number" || !Number.isSafeInteger(context) || context <= 0) return null;
 	const rawReasoning = entry.parameters?.reasoning;
 	const reasoning = Array.isArray(rawReasoning) ? rawReasoning.filter((value): value is string => typeof value === "string") : [];
-	const thinks = reasoning.some((value) => value !== "none");
-	return {
+	return toModel({
 		id: entry.id,
 		name: typeof entry.label === "string" && entry.label.trim() ? entry.label : entry.id,
-		api: MISTRAL_VIBE_API,
-		provider: MISTRAL_VIBE_PROVIDER,
-		baseUrl: "",
-		input: entry.capabilities?.vision === true ? ["text", "image"] : ["text"],
-		// Pi-required placeholders, not prices: Vibe's own auth decides charges.
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		reasoning: thinks,
-		...(thinks ? { thinkingLevelMap: toThinkingLevelMap(reasoning) } : {}),
-		contextWindow: context,
-		maxTokens: Math.min(PLACEHOLDER_MAX_TOKENS, context),
-	};
+		images: entry.capabilities?.vision === true,
+		reasoning,
+		context,
+	});
+}
+
+/** A model Vibe lists that the catalog cache lacks, from Vibe's own facts: its name and thinking levels. Images
+ *  pass through, for Vibe to show or describe. The window is the one Mistral documents for the model, else what
+ *  Vibe itself assumes for a model it does not know. */
+export function toListedVibeModel(listed: VibeListModel): Model<Api> {
+	return toModel({
+		id: listed.alias,
+		name: listed.name,
+		images: true,
+		reasoning: listed.thinkingLevels,
+		context: DOCUMENTED_CONTEXT_WINDOWS.get(listed.modelName) ?? VIBE_UNLISTED_MODEL_CONTEXT_WINDOW,
+	});
 }
 
 /** Parse the cache text: freshest unexpired credential entry, Mistral-served models only. */
@@ -106,14 +156,24 @@ export function parseVibeCatalog(text: string, nowSeconds: number): VibeCatalog 
 	return { state: "ready", models };
 }
 
+/** What a probe of Vibe's model list depends on: the cache file's and config.toml's path, size and mtime. */
+function probeKey(catalogFile: string, catalog: fs.Stats, configFile: string): string {
+	let config = "missing";
+	try {
+		const stat = fs.statSync(/* turbopackIgnore: true */ configFile);
+		config = `${stat.size}\0${stat.mtimeMs}`;
+	} catch { /* No config.toml: Vibe runs on its defaults. */ }
+	return `${catalogFile}\0${catalog.size}\0${catalog.mtimeMs}\0${configFile}\0${config}`;
+}
+
 let memo: { key: string; catalog: VibeCatalog } | undefined;
 
-/** Read-only, never throws. Memoized on path, size, mtime and the TTL day. */
-export function readVibeCatalog(file = vibeCatalogPath(), now = Date.now()): VibeCatalog {
+/** Read-only, never throws. Memoized on both files' path, size, mtime and the TTL hour. */
+export function readVibeCatalog(file = vibeCatalogPath(), now = Date.now(), configFile = vibeConfigPath()): VibeCatalog {
 	let stat: fs.Stats;
 	try { stat = fs.statSync(/* turbopackIgnore: true */ file); } catch { return { state: "missing", models: [] }; }
 	const nowSeconds = Math.floor(now / 1000);
-	const fileKey = `${file}\0${stat.size}\0${stat.mtimeMs}`;
+	const fileKey = probeKey(file, stat, configFile);
 	const key = `${fileKey}\0${Math.floor(nowSeconds / 3600)}`;
 	if (memo?.key === key) return memo.catalog;
 	let text: string;

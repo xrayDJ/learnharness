@@ -1,17 +1,18 @@
 import { listVibeAcceptedModels, type ListAcceptedModels } from "./acp-service.ts";
+import type { VibeListModel } from "./catalog.ts";
 
-type AcceptedState = { catalogKey: string; names: ReadonlySet<string> };
+type AcceptedState = { catalogKey: string; models: ReadonlyMap<string, VibeListModel> };
 
-/** What Vibe accepted for one catalog-file version. Unknown until a probe succeeds. */
+/** What Vibe listed for one catalog version, by alias. Unknown until a probe succeeds. */
 export class AcceptedModels {
 	private state: AcceptedState | undefined;
 	private inflight: { catalogKey: string; promise: Promise<void> } | undefined;
 
 	constructor(private readonly probe: ListAcceptedModels = listVibeAcceptedModels) {}
 
-	/** Accepted names for this catalog version, or undefined while unknown. */
-	get(catalogKey: string): ReadonlySet<string> | undefined {
-		return this.state?.catalogKey === catalogKey ? this.state.names : undefined;
+	/** The models Vibe listed for this catalog version, by alias, or undefined while unknown. */
+	get(catalogKey: string): ReadonlyMap<string, VibeListModel> | undefined {
+		return this.state?.catalogKey === catalogKey ? this.state.models : undefined;
 	}
 
 	/** Starts a probe unless one for this catalog version is known or running. */
@@ -23,8 +24,8 @@ export class AcceptedModels {
 	/** Probes now; a failed probe keeps the last known answer. */
 	refresh(catalogKey: string): Promise<void> {
 		if (this.inflight?.catalogKey === catalogKey) return this.inflight.promise;
-		const promise = this.probe().then((names) => {
-			if (names) this.state = { catalogKey, names: new Set(names) };
+		const promise = this.probe().then((models) => {
+			if (models) this.state = { catalogKey, models: new Map(models.map((model) => [model.alias, model])) };
 		}, () => {}).finally(() => {
 			if (this.inflight?.promise === promise) this.inflight = undefined;
 		});

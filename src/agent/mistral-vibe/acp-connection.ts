@@ -118,9 +118,21 @@ export async function openAcpSession(connection: AcpConnection, cwd: string): Pr
 	return { sessionId: session.sessionId, configOptions: Array.isArray(session.configOptions) ? session.configOptions : [] };
 }
 
-/** The values of one select-type config option (`model`, `thinking`, `mode`). */
-export function configOptionValues(configOptions: unknown[], id: string): string[] {
+/** One entry of a select-type config option: its value, the name Vibe shows, its description, and its `_meta`. */
+export type ConfigOptionEntry = { value: string; name: string; description: string; meta: Record<string, unknown> };
+
+/** The entries of one select-type config option (`model`, `thinking`, `mode`). */
+export function configOptionEntries(configOptions: unknown[], id: string): ConfigOptionEntry[] {
 	const option = configOptions.find((candidate) => (candidate as { id?: unknown })?.id === id) as { options?: unknown } | undefined;
 	if (!Array.isArray(option?.options)) return [];
-	return option.options.flatMap((entry) => typeof (entry as { value?: unknown })?.value === "string" ? [(entry as { value: string }).value] : []);
+	return option.options.flatMap((entry) => {
+		const { value, name, description, _meta } = (entry && typeof entry === "object" ? entry : {}) as { value?: unknown; name?: unknown; description?: unknown; _meta?: unknown };
+		if (typeof value !== "string") return [];
+		return [{
+			value,
+			name: typeof name === "string" && name.trim() ? name : value,
+			description: typeof description === "string" ? description : "",
+			meta: _meta && typeof _meta === "object" && !Array.isArray(_meta) ? _meta as Record<string, unknown> : {},
+		}];
+	});
 }

@@ -3,8 +3,8 @@ import { createProvider, type Api, type Model, type Provider, type SimpleStreamO
 import { vibeModels } from "./models.ts";
 import { MISTRAL_VIBE_PROVIDER } from "./constants.ts";
 
-/** Models come from Vibe's own Mistral-hosted catalog cache, re-read when it changes,
- * narrowed to the names Vibe accepts once those are known. */
+/** Models come from Vibe's own catalog cache, re-read when it or config.toml changes: the cached models
+ * Vibe lists, plus the listed ones the cache lacks, once Vibe's list is known. */
 export function createMistralVibeProvider(
 	streamSimple: StreamFunction<Api, SimpleStreamOptions>,
 	listModels: () => Model<Api>[] = () => vibeModels(),

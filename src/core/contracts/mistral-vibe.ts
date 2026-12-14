@@ -1,6 +1,6 @@
 export const MISTRAL_VIBE_PROVIDER = "mistral-vibe";
 
-/** Where the Mistral-hosted model list comes from: Vibe's own catalog cache. */
+/** The state of Vibe's own catalog cache, where the Mistral-hosted models come from. */
 export type MistralVibeCatalogState = "ready" | "missing" | "expired" | "unreadable";
 
 /**

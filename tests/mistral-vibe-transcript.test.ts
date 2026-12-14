@@ -7,7 +7,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 
 import { toVibeInput } from "../src/agent/mistral-vibe/transcript.ts";
 import { parseVibeChunk, parseVibeRunResult, refusePermission } from "../src/agent/mistral-vibe/stream.ts";
-import { configOptionValues } from "../src/agent/mistral-vibe/acp-connection.ts";
+import { configOptionEntries } from "../src/agent/mistral-vibe/acp-connection.ts";
 import { toVibeToolPermissions, VIBE_BUILTIN_TOOLS } from "../src/agent/mistral-vibe/cli-config.ts";
 
 const RED = { type: "image" as const, data: "UkVE", mimeType: "image/png" };
@@ -64,10 +64,13 @@ test("permission requests are refused with a reject option, or cancelled when no
 	assert.deepEqual(refusePermission({}), { outcome: { outcome: "cancelled" } });
 });
 
-test("config option values come from a select option's entries", () => {
-	const options = [{ id: "mode", options: [{ value: "ask" }] }, { id: "model", options: [{ value: "a", name: "A" }, { value: "b" }, { name: "no value" }] }];
-	assert.deepEqual(configOptionValues(options, "model"), ["a", "b"]);
-	assert.deepEqual(configOptionValues(options, "thinking"), []);
+test("config option entries carry each value, its name when it has one, its description and its _meta", () => {
+	const options = [{ id: "mode", options: [{ value: "ask" }] }, { id: "model", options: [{ value: "a", name: "A", description: "provider-a", _meta: { thinking_levels: ["low"] } }, { value: "b" }, { name: "no value" }, { value: 7 }] }];
+	assert.deepEqual(configOptionEntries(options, "model"), [
+		{ value: "a", name: "A", description: "provider-a", meta: { thinking_levels: ["low"] } },
+		{ value: "b", name: "b", description: "", meta: {} },
+	]);
+	assert.deepEqual(configOptionEntries(options, "thinking"), []);
 });
 
 test("tool permissions: bridge tools always, every built-in never, bridge names win", () => {

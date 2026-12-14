@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 
-import { VIBE_CATALOG_TTL_SECONDS, parseVibeCatalog, readVibeCatalog, toThinkingLevelMap, vibeCatalogPath, vibeHome } from "../src/agent/mistral-vibe/catalog.ts";
+import { VIBE_CATALOG_TTL_SECONDS, VIBE_UNLISTED_MODEL_CONTEXT_WINDOW, parseVibeCatalog, readVibeCatalog, toListedVibeModel, toThinkingLevelMap, vibeCatalogPath, vibeConfigPath, vibeHome } from "../src/agent/mistral-vibe/catalog.ts";
 import { createMistralVibeProvider } from "../src/agent/mistral-vibe/provider.ts";
 import { toVibeThinking } from "../src/agent/mistral-vibe/cli-config.ts";
 
@@ -59,6 +59,7 @@ test("vision and reasoning come from the catalog entry", () => {
 
 test("thinking levels map to Vibe's --thinking values; unset is off only when the model can turn it off", () => {
 	assert.deepEqual(toThinkingLevelMap(["none", "low", "high", "max"]), { off: "off", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" });
+	assert.deepEqual(toThinkingLevelMap(["off", "low", "high", "max"]), { off: "off", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" }, "Vibe's own level names read the same");
 	const [canOff, cannotOff] = parseVibeCatalog(cache({ k: { stored_at_timestamp: NOW, models: [
 		model("a", { parameters: { reasoning: ["none", "high"] } }),
 		model("b", { parameters: { reasoning: ["low", "high"] } }),
@@ -67,6 +68,29 @@ test("thinking levels map to Vibe's --thinking values; unset is off only when th
 	assert.equal(toVibeThinking(canOff!, "high"), "high");
 	assert.equal(toVibeThinking(cannotOff!, undefined), undefined);
 	assert.equal(toVibeThinking(cannotOff!, "medium"), undefined, "an unlisted level leaves Vibe's default");
+});
+
+test("a model Vibe lists without a catalog entry takes Vibe's name and levels, passes images through, and gets the window Mistral documents, else what Vibe assumes", () => {
+	const glm = toListedVibeModel({ alias: "glm-5-4", name: "glm-5-4", modelName: "zai-glm-5-4", thinkingLevels: ["low", "high", "max"] });
+	assert.equal(glm.id, "glm-5-4");
+	assert.equal(glm.name, "glm-5-4");
+	assert.equal(glm.provider, "mistral-vibe");
+	assert.deepEqual(glm.input, ["text", "image"]);
+	assert.equal(glm.contextWindow, 1_048_576, "docs.mistral.ai/models/zai-glm-5-4 states a 1M context");
+	assert.equal(glm.maxTokens, 32_768);
+	assert.deepEqual(getSupportedThinkingLevels(glm), ["low", "high", "max"]);
+	assert.equal(toVibeThinking(glm, "max"), "max");
+	assert.equal(toVibeThinking(glm, undefined), undefined, "the model lists no off level, so none is sent");
+
+	const other = toListedVibeModel({ alias: "ds-flash", name: "DeepSeek V4.1 Flash", modelName: "deepseek/deepseek-v4.1-flash", thinkingLevels: ["off", "low", "high"] });
+	assert.equal(other.contextWindow, VIBE_UNLISTED_MODEL_CONTEXT_WINDOW, "no documented window: what Vibe assumes for a model it does not know");
+	assert.equal(toVibeThinking(other, undefined), "off");
+	const odd = toListedVibeModel({ alias: "odd", name: "odd", modelName: "constructor", thinkingLevels: [] });
+	assert.equal(odd.contextWindow, VIBE_UNLISTED_MODEL_CONTEXT_WINDOW, "a model name is looked up, never read off Object.prototype");
+
+	const mute = toListedVibeModel({ alias: "plain", name: "plain", modelName: "plain", thinkingLevels: [] });
+	assert.equal(mute.reasoning, false, "no levels reported: LearnHarness sends none and Vibe applies its own default");
+	assert.equal(toVibeThinking(mute, "high"), undefined);
 });
 
 test("expired, empty and corrupt caches yield no models and say why", () => {
@@ -80,11 +104,31 @@ test("reads the cache file read-only and reports a missing one", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "vibe-catalog-test-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const file = join(dir, "model_catalog_cache.json");
-	assert.deepEqual(readVibeCatalog(file, NOW * 1000), { state: "missing", models: [] });
+	const config = join(dir, "config.toml");
+	const read = () => readVibeCatalog(file, NOW * 1000, config);
+	assert.deepEqual(read(), { state: "missing", models: [] });
 	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW, models: [model("m1")] } }));
-	assert.deepEqual(readVibeCatalog(file, NOW * 1000).models.map((m) => m.id), ["m1"]);
+	assert.deepEqual(read().models.map((m) => m.id), ["m1"]);
 	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW, models: [model("m1"), model("m22")] } }));
-	assert.deepEqual(readVibeCatalog(file, NOW * 1000).models.map((m) => m.id), ["m1", "m22"], "a changed file is re-read");
+	assert.deepEqual(read().models.map((m) => m.id), ["m1", "m22"], "a changed file is re-read");
+});
+
+test("the catalog key covers config.toml too, so Vibe is asked again after either file changes", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "vibe-catalog-key-test-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "model_catalog_cache.json");
+	const config = join(dir, "config.toml");
+	const key = () => readVibeCatalog(file, NOW * 1000, config).key;
+	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW, models: [model("m1")] } }));
+	const first = key();
+	assert.equal(key(), first);
+	writeFileSync(config, 'active_model = "m1"\n');
+	const second = key();
+	assert.notEqual(second, first);
+	writeFileSync(config, 'active_model = "m2"\n# a longer file\n');
+	assert.notEqual(key(), second);
+	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW, models: [model("m1"), model("m2")] } }));
+	assert.notEqual(key(), second, "a changed cache file is a new key too");
 });
 
 test("the cache lives in $VIBE_HOME, else ~/.vibe, like Vibe's get_vibe_home()", () => {
@@ -93,6 +137,7 @@ test("the cache lives in $VIBE_HOME, else ~/.vibe, like Vibe's get_vibe_home()",
 	assert.equal(vibeHome(env({ VIBE_HOME: "/srv/vibe" }), "/home/u"), "/srv/vibe");
 	assert.equal(vibeHome(env({ VIBE_HOME: "~/alt" }), "/home/u"), "/home/u/alt");
 	assert.equal(vibeCatalogPath(env({}), "/home/u"), "/home/u/.vibe/model_catalog_cache.json");
+	assert.equal(vibeConfigPath(env({ VIBE_HOME: "/srv/vibe" }), "/home/u"), "/srv/vibe/config.toml");
 });
 
 test("the provider lists the catalog's current models on every read", () => {

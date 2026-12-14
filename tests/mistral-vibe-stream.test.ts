@@ -22,7 +22,7 @@ const DATA_DIR = mkdtempSync(join(tmpdir(), "vibe-stream-data-"));
 process.env.LH_DATA_DIR = DATA_DIR;
 test.after(() => rmSync(DATA_DIR, { recursive: true, force: true }));
 
-const { toVibeModel } = await import("../src/agent/mistral-vibe/catalog.ts");
+const { toListedVibeModel, toVibeModel } = await import("../src/agent/mistral-vibe/catalog.ts");
 const { createMistralVibeStreamFunction } = await import("../src/agent/mistral-vibe/stream.ts");
 const { VibeLaunchError } = await import("../src/agent/mistral-vibe/launch.ts");
 const { MistralVibeError } = await import("../src/agent/mistral-vibe/constants.ts");
@@ -43,12 +43,12 @@ const HI: Message = { role: "user", content: "hi", timestamp: 0 };
 type Run = { env: NodeJS.ProcessEnv; cwd: string };
 type Record = { cwd: string; env: { [name: string]: string }; requests: { method: string; params: { [key: string]: unknown } }[]; prompt: string | null; cwdEntries: string[] };
 
-function fakeRunner(scenario: unknown[], record?: string, runs: Run[] = []): RunVibe {
+function fakeRunner(scenario: unknown[], record?: string, runs: Run[] = [], models: unknown[] = []): RunVibe {
 	return (options) => {
 		runs.push({ env: options.env, cwd: options.cwd });
 		return spawn(process.execPath, [FAKE_ACP], {
 			cwd: options.cwd,
-			env: { ...options.env, FAKE_VIBE_SCENARIO: JSON.stringify(scenario), ...(record ? { FAKE_VIBE_RECORD: record } : {}) },
+			env: { ...options.env, FAKE_VIBE_SCENARIO: JSON.stringify(scenario), ...(record ? { FAKE_VIBE_RECORD: record } : {}), ...(models.length ? { FAKE_VIBE_MODELS: JSON.stringify(models) } : {}) },
 			stdio: "pipe",
 		});
 	};
@@ -249,6 +249,22 @@ test("a model Vibe refuses fails the response with Vibe's message", async () => 
 	const unknown = toVibeModel({ id: "mistral-medium-latest", label: "Medium", provider: null, max_context_length: 1000, parameters: { reasoning: [] }, capabilities: {} })!;
 	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ say: "never" }]))(unknown, context([HI])));
 	assert.equal(message.errorMessage, "Unknown model: mistral-medium-latest");
+});
+
+test("a model Vibe lists but the cache lacks runs on its alias: its images pass through and its thinking level is sent", async (t) => {
+	const dir = scratch(t);
+	const record = join(dir, "record.json");
+	const glm = toListedVibeModel({ alias: "glm-5-4", name: "glm-5-4", modelName: "zai-glm-5-4", thinkingLevels: ["low", "high", "max"] });
+	const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
+	const withImage: Message = { role: "user", content: [{ type: "text", text: "Look" }, image], timestamp: 0 };
+	const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ say: "ok" }], record, [], [{ alias: "glm-5-4" }]))(glm, context([withImage]), { reasoning: "max" }));
+	assert.deepEqual(textOf(message), ["ok"]);
+	const requests = readRecord(record).requests;
+	assert.deepEqual(requests.filter((request) => request.method === "session/set_config_option").map((request) => [request.params.configId, request.params.value]), [["model", "glm-5-4"], ["thinking", "max"], ["mode", "ask"]]);
+	assert.deepEqual(requests.find((request) => request.method === "session/prompt")!.params.prompt, [
+		{ type: "text", text: "Look" },
+		{ type: "image", mimeType: "image/png", data: "AA==" },
+	]);
 });
 
 test("abort cancels the session, kills the agent and ends with aborted", async (t) => {

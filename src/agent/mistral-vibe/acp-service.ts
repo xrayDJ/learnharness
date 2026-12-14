@@ -2,7 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AcpClosedError, AcpConnection, configOptionValues, openAcpSession } from "./acp-connection.ts";
+import { AcpClosedError, AcpConnection, configOptionEntries, openAcpSession, type ConfigOptionEntry } from "./acp-connection.ts";
+import type { VibeListModel } from "./catalog.ts";
 import { toVibeServiceEnv } from "./cli-config.ts";
 import { runVibeAcp, VibeVersionRefusedError, type RunVibe } from "./launch.ts";
 
@@ -45,17 +46,29 @@ async function withServiceSession<T>(runVibe: RunVibe, cwd: string, use: (sessio
 	}
 }
 
-export type ListAcceptedModels = (runVibe?: RunVibe) => Promise<string[] | null>;
+export type ListAcceptedModels = (runVibe?: RunVibe) => Promise<VibeListModel[] | null>;
+
+/** One `model` option entry: the alias it selects by, the name Vibe shows, the model name Vibe sends, and the
+ *  thinking levels it reports in `_meta.thinking_levels`. */
+function listedModel(entry: ConfigOptionEntry): VibeListModel {
+	const levels = entry.meta.thinking_levels;
+	return {
+		alias: entry.value,
+		name: entry.name,
+		modelName: entry.description,
+		thinkingLevels: Array.isArray(levels) ? levels.filter((level): level is string => typeof level === "string") : [],
+	};
+}
 
 /**
- * The model names Vibe offers a session (its `model` option), read in an empty folder. No
+ * The models Vibe offers a session (its `model` option), read in an empty folder. No
  * model call. None for a Vibe version that never runs here, so its models are unavailable.
  */
 export const listVibeAcceptedModels: ListAcceptedModels = async (runVibe: RunVibe = runVibeAcp) => {
 	const cwd = await mkdtemp(join(tmpdir(), "learnharness-mistral-vibe-models-"));
 	try {
-		const names = await withServiceSession(runVibe, cwd, async ({ configOptions }) => configOptionValues(configOptions, "model"));
-		return names && names.length > 0 ? names : null;
+		const models = await withServiceSession(runVibe, cwd, async ({ configOptions }) => configOptionEntries(configOptions, "model").map(listedModel));
+		return models && models.length > 0 ? models : null;
 	} catch (error) {
 		if (error instanceof VibeVersionRefusedError) return [];
 		throw error;

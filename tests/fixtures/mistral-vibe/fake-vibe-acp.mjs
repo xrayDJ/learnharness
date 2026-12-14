@@ -16,7 +16,9 @@
  *   { "exit": 2 }                                 exit at once with that code
  *   { "error": "message" }                        answer the prompt with a JSON-RPC error
  *   { "stop": "max_tokens", "usage"?: {...} }     the prompt result (default end_turn with USAGE)
- * FAKE_VIBE_MODELS lists the model option's values. FAKE_VIBE_RECORD receives the
+ * FAKE_VIBE_MODELS lists the model option's entries: an alias, or { alias, name?, model?,
+ * thinkingLevels? } as Vibe reports one (the name shown, the model name sent as the
+ * description, the levels in _meta.thinking_levels). FAKE_VIBE_RECORD receives the
  * cwd, the VIBE_*, PYTHON* and LH_* env, every request and the tutor's prompt
  * (the file LH_VIBE_SYSTEM_PROMPT_FILE names, which the real patch would read).
  */
@@ -32,7 +34,8 @@ if (process.argv[2] === "--version") {
 
 const USAGE = { totalTokens: 1280, inputTokens: 1200, outputTokens: 80, cachedReadTokens: 1000 };
 const scenario = JSON.parse(process.env.FAKE_VIBE_SCENARIO ?? "[]");
-const models = JSON.parse(process.env.FAKE_VIBE_MODELS ?? '["mistral-large-4-0","zai-glm-5-3"]');
+const models = JSON.parse(process.env.FAKE_VIBE_MODELS ?? '["mistral-large-4-0","zai-glm-5-3"]').map((entry) => typeof entry === "string" ? { alias: entry } : entry);
+const aliases = models.map((model) => model.alias);
 const requests = [];
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const read = (file) => existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -111,10 +114,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 	if (method === "initialize") return send({ id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } } } });
 	if (method === "session/new") {
 		if (process.env.FAKE_VIBE_NEW_ERROR) return send({ id, error: { code: -31002, message: process.env.FAKE_VIBE_NEW_ERROR } });
-		return send({ id, result: { sessionId: "s1", configOptions: [{ id: "model", type: "select", currentValue: models[0], options: models.map((value) => ({ value, name: value })) }] } });
+		return send({ id, result: { sessionId: "s1", configOptions: [{ id: "model", type: "select", currentValue: aliases[0], options: models.map((model) => ({
+			value: model.alias, name: model.name ?? model.alias, ...(model.model ? { description: model.model } : {}), ...(model.thinkingLevels ? { _meta: { thinking_levels: model.thinkingLevels } } : {}),
+		})) }] } });
 	}
 	if (method === "session/set_config_option") {
-		if (params.configId === "model" && !models.includes(params.value)) return send({ id, error: { code: -32602, message: `Unknown model: ${params.value}` } });
+		if (params.configId === "model" && !aliases.includes(params.value)) return send({ id, error: { code: -32602, message: `Unknown model: ${params.value}` } });
 		return send({ id, result: { configOptions: [] } });
 	}
 	if (method === "session/prompt") { void runPrompt(id); return; }

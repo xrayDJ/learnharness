@@ -5,7 +5,7 @@
 - [Getting started](getting-started.md) — connections, models, sessions, dictation, files, and notes imports.
 - [Keyboard shortcuts](keyboard.md) — defaults, rebinding, and navigation.
 - [Claude Code](claude-code.md) — use an installed CLI and troubleshoot its connection.
-- [Mistral Vibe](mistral-vibe.md) — use an installed Vibe CLI with Mistral-hosted models.
+- [Mistral Vibe](mistral-vibe.md) — use an installed Vibe CLI with the models it lists.
 - [Docling](docling.md) — read scanned and math-heavy PDFs on this computer.
 - [Custom and local models](custom-providers.md) — configure an OpenAI-compatible endpoint.
 - [Context, caching, and costs](compaction-accounting.md) — understand the session meters and advanced cache preferences.

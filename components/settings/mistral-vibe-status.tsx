@@ -21,7 +21,7 @@ export function mistralVibeStatusLabel(status: MistralVibeStatus | null): string
 export function mistralVibeCatalogLabel(status: MistralVibeStatus | null): string | null {
 	switch (status?.catalog) {
 		case undefined: return null;
-		case "ready": return status.modelCount === 1 ? "1 Mistral-hosted model" : `${status.modelCount} Mistral-hosted models`;
+		case "ready": return status.modelCount === 1 ? "1 model" : `${status.modelCount} models`;
 		case "expired": return "Model list expired: run vibe once to refresh it";
 		case "unreadable": return "Model list unreadable: run vibe once to rebuild it";
 		default: return "No model list yet: run vibe once to load it";
@@ -129,8 +129,8 @@ export function MistralVibeInstallationStatus() {
 				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : mistralVibeStatusLabel(status)}{!busy && catalogLabel ? ` · ${catalogLabel}` : ""}</span>
 				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void refresh()} data-testid="mistral-vibe-check-again">Check again</Button>
 			</div>
-			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install Mistral Vibe and sign in by running <code>vibe</code> in your terminal, then select a Mistral Vibe model here.</strong> Only Mistral-hosted models from Vibe&apos;s own catalog are offered. LearnHarness starts Vibe when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version and Vibe&apos;s saved model list only—not authentication, model access, or quota. Vibe controls billing. LearnHarness runs Vibe with only its own tools and never changes Vibe&apos;s settings.</p>
+			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install Mistral Vibe and sign in by running <code>vibe</code> in your terminal, then select a Mistral Vibe model here.</strong> Vibe&apos;s catalog models are offered, plus the models you added to Vibe&apos;s config.toml once LearnHarness has asked Vibe which models it runs. LearnHarness starts Vibe when needed—no background process required.</p>
+			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation/version and the models Vibe lists only—not authentication, model access, or quota. Vibe controls billing. LearnHarness runs Vibe with only its own tools and never changes Vibe&apos;s settings.</p>
 			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
 		</>}
 	</div>;
