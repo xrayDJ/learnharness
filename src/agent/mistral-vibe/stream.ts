@@ -22,7 +22,7 @@ import { offerWorkerContinuation } from "../worker-request-admission.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "../claude-code/live-processes.ts";
 import { configurationForReuse, conversationForReuse } from "../claude-code/reuse-context.ts";
 import { AcpClosedError, AcpConnection, AcpRequestError, openAcpSession } from "./acp-connection.ts";
-import { toVibeEnv, toVibeThinking } from "./cli-config.ts";
+import { LEARNHARNESS_WEB_SEARCH_TOOL, toVibeEnv, toVibeThinking } from "./cli-config.ts";
 import { MistralVibeError } from "./constants.ts";
 import { runVibeAcp, VibeLaunchError, type RunVibe } from "./launch.ts";
 import { createVibeToolBridge, type PendingToolCall, type VibeToolBridge } from "./tool-bridge.ts";
@@ -429,8 +429,12 @@ async function startProcess(
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
 	const input = toVibeInput(context.messages, model.input.includes("image"));
+	// A research turn carries LearnHarness's web search, which needs a search API key: there Vibe's
+	// own `web_search` stands in for it, so the model gets one working search tool.
+	const research = input.tools.some((tool) => tool.name === LEARNHARNESS_WEB_SEARCH_TOOL);
+	const bridgeTools = research ? input.tools.filter((tool) => tool.name !== LEARNHARNESS_WEB_SEARCH_TOOL) : input.tools;
 	let vibeProcess: VibeProcess | undefined;
-	const bridge = await createVibeToolBridge(input.tools, {
+	const bridge = await createVibeToolBridge(bridgeTools, {
 		onCall: () => vibeProcess?.flushAdmissions(),
 		onError: (error) => vibeProcess?.fail(error.message),
 		onCancel: (call) => vibeProcess?.cancelCall(call),
@@ -453,7 +457,7 @@ async function startProcess(
 
 	let child: ChildProcessWithoutNullStreams | null;
 	try {
-		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, patchDir, promptFile: turnDir.promptFile, sessionId: options?.sessionId });
+		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, nativeWebSearch: research, patchDir, promptFile: turnDir.promptFile, sessionId: options?.sessionId });
 		child = await runVibe({ cwd: turnDir.cwd, env, signal: options?.signal });
 	} catch (error) {
 		await release();

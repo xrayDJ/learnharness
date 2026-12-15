@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
-/** The Agent Client Protocol version Vibe 3.2.2 speaks. */
+/** The Agent Client Protocol version Vibe 3.2.3 speaks. */
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** A JSON-RPC error the agent returned for one request. */

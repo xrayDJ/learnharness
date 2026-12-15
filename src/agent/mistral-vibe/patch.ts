@@ -15,7 +15,7 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
 /**
  * A `sitecustomize.py` that Vibe's own Python loads at startup when LearnHarness
  * puts its folder on PYTHONPATH. No Vibe file is changed; your `vibe` in a terminal
- * never loads it. Verified against Vibe 3.2.2 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
+ * never loads it. Verified against Vibe 3.2.3 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
  *
  * Every configuration Vibe hands its native core passes through
  * HarnessSession.create/restore/apply as JSON (argument 0). The patch wraps that

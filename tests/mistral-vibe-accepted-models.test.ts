@@ -62,7 +62,7 @@ test("concurrent probes for one catalog version share one process", async () => 
 test("a Vibe version that never runs here lists no models, so none are offered; a failed check stays unknown", async () => {
 	const { listVibeAcceptedModels } = await import("../src/agent/mistral-vibe/acp-service.ts");
 	const { VibeLaunchError, VibeVersionRefusedError } = await import("../src/agent/mistral-vibe/launch.ts");
-	assert.deepEqual(await listVibeAcceptedModels(() => { throw new VibeVersionRefusedError("Mistral Vibe 3.3.0 isn't supported (supported: 3.2.2)."); }), []);
+	assert.deepEqual(await listVibeAcceptedModels(() => { throw new VibeVersionRefusedError("Mistral Vibe 3.3.0 isn't supported (supported: 3.2.3)."); }), []);
 	assert.equal(await listVibeAcceptedModels(() => { throw new VibeLaunchError("Mistral Vibe's version could not be checked."); }), null);
 	const accepted = new AcceptedModels(async () => []);
 	await accepted.refresh("k");

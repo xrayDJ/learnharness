@@ -8,7 +8,7 @@ import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { toVibeInput } from "../src/agent/mistral-vibe/transcript.ts";
 import { parseVibeChunk, parseVibeRunResult, refusePermission } from "../src/agent/mistral-vibe/stream.ts";
 import { configOptionEntries } from "../src/agent/mistral-vibe/acp-connection.ts";
-import { toVibeToolPermissions, VIBE_BUILTIN_TOOLS } from "../src/agent/mistral-vibe/cli-config.ts";
+import { toVibeToolPermissions, VIBE_BUILTIN_TOOLS, VIBE_WEB_SEARCH_TOOL } from "../src/agent/mistral-vibe/cli-config.ts";
 
 const RED = { type: "image" as const, data: "UkVE", mimeType: "image/png" };
 const BLUE = { type: "image" as const, data: "QkxVRQ==", mimeType: "image/jpeg" };
@@ -76,7 +76,12 @@ test("config option entries carry each value, its name when it has one, its desc
 test("tool permissions: bridge tools always, every built-in never, bridge names win", () => {
 	const table = toVibeToolPermissions(["learnharness_ask", "learnharness_read"]);
 	for (const name of VIBE_BUILTIN_TOOLS) assert.equal(table[name]?.permission, "never", name);
+	assert.deepEqual(table.web_fetch, { permission: "never", source: "off" }, "Vibe 3.2.3 offers its native web fetch whatever the permission; only `off` removes it");
 	assert.equal(table.learnharness_ask?.permission, "always");
 	assert.equal(table.learnharness_read?.permission, "always");
 	assert.ok(VIBE_BUILTIN_TOOLS.includes("web_fetch") && VIBE_BUILTIN_TOOLS.includes("bash") && VIBE_BUILTIN_TOOLS.includes("run_typescript"));
+	assert.ok(VIBE_BUILTIN_TOOLS.includes(VIBE_WEB_SEARCH_TOOL), "Vibe's own web search is a built-in");
+	// A research turn runs Vibe's web search: the one built-in allowed, and only there.
+	const research = toVibeToolPermissions([], true);
+	for (const name of VIBE_BUILTIN_TOOLS) assert.equal(research[name]?.permission, name === VIBE_WEB_SEARCH_TOOL ? "always" : "never", name);
 });

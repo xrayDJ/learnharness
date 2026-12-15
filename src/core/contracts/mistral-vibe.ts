@@ -18,8 +18,8 @@ export interface MistralVibeStatus {
 
 // The versions whose ACP agent, VIBE_* config layer and internals the LearnHarness
 // patch (src/agent/mistral-vibe/patch.ts) were verified against a live CLI.
-export const MISTRAL_VIBE_SUPPORTED_VERSIONS: readonly string[] = ["3.2.2"];
-export const MISTRAL_VIBE_MINIMUM_VERSION = "3.2.2";
+export const MISTRAL_VIBE_SUPPORTED_VERSIONS: readonly string[] = ["3.2.3"];
+export const MISTRAL_VIBE_MINIMUM_VERSION = "3.2.3";
 
 /** The Settings status and the refusal for a Vibe version the patch was not verified against. */
 export function unsupportedVibeMessage(version: string, supported: readonly string[] = MISTRAL_VIBE_SUPPORTED_VERSIONS): string {

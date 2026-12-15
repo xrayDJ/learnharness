@@ -1,7 +1,7 @@
 /**
  * The LearnHarness patch for Mistral Vibe (src/agent/mistral-vibe/patch.ts), run by a real
  * Python against small stand-ins for the Vibe modules it hooks. The live behaviour against
- * Vibe 3.2.2 itself is verified by hand (see docs/mistral-vibe.md).
+ * Vibe 3.2.3 itself is verified by hand (see docs/mistral-vibe.md).
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE, VIBE_PATCH_SOURCE } from
 const PYTHON = spawnSync("python3", ["--version"]).status === 0 ? "python3" : null;
 const skip = PYTHON === null ? "python3 is not installed" : false;
 
-/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.2. */
+/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.3. */
 const FAKE_VIBE: Record<string, string> = {
 	"mistralai_vibe_local_harness/__init__.py": "from mistralai_vibe_local_harness._native import HarnessSession\n",
 	"mistralai_vibe_local_harness/_native.py": `

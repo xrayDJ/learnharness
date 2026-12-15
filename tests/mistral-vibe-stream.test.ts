@@ -151,6 +151,27 @@ test("the session runs patched, in an empty turn folder, with the tutor's prompt
 	assert.ok(!existsSync(runs[0]!.cwd) && !existsSync(seen.env.LH_VIBE_SYSTEM_PROMPT_FILE!), "the turn folder and prompt are removed after the run");
 });
 
+test("a research turn offers Vibe's own web search in place of LearnHarness's; every other turn refuses it", async (t) => {
+	const dir = scratch(t);
+	const record = join(dir, "record.json");
+	const search: Tool = { name: "web_search", description: "Search the web", parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] } };
+	const fetchPage: Tool = { name: "web_fetch", description: "Fetch a page", parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } };
+	const run = async (tools: Tool[]) => {
+		const { message } = await collect(createMistralVibeStreamFunction(fakeRunner([{ listTools: true }], record))(VISION, context([HI], tools)));
+		const table = JSON.parse(readRecord(record).env.VIBE_TOOLS!) as { [name: string]: { permission: string; source?: string } };
+		return { offered: textOf(message).join(",").split(","), table };
+	};
+	const research = await run([search, fetchPage]);
+	assert.deepEqual(research.offered, ["web_fetch"], "LearnHarness's web search, which needs a search API key, stays out of the bridge");
+	assert.equal(research.table.web_search?.permission, "always", "Vibe's own web search runs in its place");
+	assert.equal(research.table.learnharness_web_search, undefined);
+	assert.equal(research.table.learnharness_web_fetch?.permission, "always");
+	assert.deepEqual(research.table.web_fetch, { permission: "never", source: "off" }, "Vibe's own web fetch is removed, so it cannot clash with the researcher's");
+	const plain = await run([fetchPage, ASK]);
+	assert.deepEqual(plain.offered.sort(), ["ask_learner", "web_fetch"]);
+	assert.equal(plain.table.web_search?.permission, "never", "any other turn refuses Vibe's web search like every built-in");
+});
+
 test("a bridge call ends the response with that tool call; its result resumes the same session", async () => {
 	const runs: Run[] = [];
 	const stream = createMistralVibeStreamFunction(fakeRunner([

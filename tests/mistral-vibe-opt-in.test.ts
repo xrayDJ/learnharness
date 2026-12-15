@@ -92,7 +92,7 @@ test("enabled without a model catalog is unavailable, with its own refusal wordi
 });
 
 const request = (headers: Record<string, string> = {}) => new Request("http://localhost:3000/api/mistral-vibe", { headers: { "x-learnharness-mistral-vibe": "1", ...headers } });
-const status = { state: "meets-minimum" as const, version: "3.2.2", minimumVersion: "3.2.2", catalog: "ready" as const, modelCount: 2 };
+const status = { state: "meets-minimum" as const, version: "3.2.3", minimumVersion: "3.2.3", catalog: "ready" as const, modelCount: 2 };
 
 test("status endpoint: same-origin intent and opt-in are required before any probe", async () => {
 	for (const headers of [{ origin: "https://attacker.invalid" }, { "sec-fetch-site": "cross-site" }, { "x-learnharness-mistral-vibe": "" }] as Record<string, string>[]) {
