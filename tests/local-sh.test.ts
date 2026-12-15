@@ -235,4 +235,34 @@ describe("scripts/local.sh", () => {
 		assert.equal(status, 1);
 		assert.match(out, /LearnHarness is running; quit it first \(setup replaces the installed app\)/);
 	});
+
+	it("the Docling step keeps an installed model chosen again, and still fetches for another size or an unusable install", async () => {
+		const dir = scratch();
+		const runtime = path.join(dir, "runtimes", "docling");
+		const models = path.join(dir, "models", "docling");
+		const status = (body: Record<string, unknown>) => JSON.stringify({ runtimeDir: runtime, modelsDir: models, ...body });
+		// uv counts as present and the installer as done, so a step that goes on
+		// reaches its fetch (which fails on the missing venv) and installs nothing.
+		const run = (reported: string, choice: string) => bash(sourced([
+			`docling_check() { echo '${reported}'; }`,
+			`ask() { echo ${choice}; }`,
+			"docling_install_runtime() { return 0; }",
+		].join("\n"), "setup_docling"));
+
+		const installed = status({ ok: true, kind: "ready", preset: "granite_docling_v2_500m", label: "Granite Docling V2 500M", device: "CPU" });
+		const kept = await run(installed, "1");
+		assert.equal(kept.status, 0);
+		assert.match(kept.out, /Keeping the installed Granite Docling V2 500M: its model files are already in place\./);
+		assert.doesNotMatch(kept.out, /Fetching|Downloading/);
+		assert.equal(existsSync(runtime), false, "nothing is written when the model is kept");
+
+		const otherSize = await run(installed, "2");
+		assert.doesNotMatch(otherSize.out, /Keeping the installed/);
+		assert.match(otherSize.out, /Fetching the model's missing or changed files|Docling needs uv to install/);
+
+		const unusable = status({ ok: false, kind: "unusable", reason: "the weights are missing" });
+		const repaired = await run(unusable, "1");
+		assert.doesNotMatch(repaired.out, /Keeping the installed/);
+		assert.match(repaired.out, /Fetching the model's missing or changed files|Docling needs uv to install/);
+	});
 });

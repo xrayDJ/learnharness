@@ -428,6 +428,10 @@ setup_docling() {
 		;;
 	*) die "unknown choice: $choice" ;;
 	esac
+	if [[ $installed == true && "$(json_get "$result" j.preset)" == "$preset" ]]; then
+		say "Keeping the installed $(json_get "$result" j.label): its model files are already in place."
+		return
+	fi
 	if ! command -v uv >/dev/null; then
 		say "Docling needs uv to install (https://docs.astral.sh/uv/); skipped."
 		return
@@ -443,9 +447,9 @@ setup_docling() {
 		say "Installing Docling failed; see the output above. PDFs are read by Mistral OCR or built-in extraction."
 		return
 	fi
-	say "Downloading the model …"
+	say "Fetching the model's missing or changed files …"
 	if ! env -u LD_LIBRARY_PATH HF_HOME="$runtime/hf" "$runtime/venv/bin/docling-tools" models download -o "$models" "$preset"; then
-		say "Downloading the model failed; see the output above. Rerun setup to try again."
+		say "Fetching the model failed; see the output above. Rerun setup to try again."
 		return
 	fi
 	rm -rf "${models:?}/$other"

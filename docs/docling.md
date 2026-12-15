@@ -22,7 +22,7 @@ Run `scripts/local.sh setup` and answer step **5/7 PDF reading (Docling)**. It n
    - AMD GPU (found in `/sys/class/kfd`): PyTorch for ROCm from [AMD's TheRock](https://github.com/ROCm/TheRock) builds for that GPU (for example `gfx1151`). ROCm comes inside the environment; no system ROCm is needed. If TheRock has no build for the GPU, setup installs the CPU build.
    - macOS: PyTorch with Apple GPU support.
    - Anything else: the CPU build.
-2. Downloads the model size you choose into `<app data>/models/docling/`. Switching sizes later removes the other one.
+2. Fetches the model size you choose into `<app data>/models/docling/`, downloading only files that are missing or have changed; choosing the size already installed keeps its files as they are. Switching sizes later removes the other one.
 
    | Choice | Download | Speed (15-page paper) |
    | --- | --- | --- |
