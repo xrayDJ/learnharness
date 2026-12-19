@@ -1,17 +1,29 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import { AcceptedModels } from "./accepted-models.ts";
-import { readVibeCatalog, toListedVibeModel, type VibeCatalog, type VibeListModel } from "./catalog.ts";
+import { readVibeCatalog, readVibeModelRoutes, toListedVibeModel, type VibeCatalog, type VibeListModel, type VibeModelRoutes } from "./catalog.ts";
 
 /** Test seam (liveProcessIdleTimeoutMs idiom): what Vibe listed for the current catalog and config files. */
 export const vibeAcceptedModels = { current: new AcceptedModels() };
 
 /** The models Vibe will run: each cached model it lists, with the catalog's facts, then one entry for each
- *  listed name the cache lacks. */
-function offeredModels(catalog: VibeCatalog, listed: ReadonlyMap<string, VibeListModel>): Model<Api>[] {
-	const cached = catalog.models.filter((model) => listed.has(model.id));
+ *  listed name the cache lacks. A model Vibe serves through Mistral takes the catalog's entry for the name it
+ *  sends, under the alias LearnHarness keeps, and only when the cache has no such entry does the one named by
+ *  the alias apply; any other model takes Vibe's own facts. */
+export function offeredModels(catalog: VibeCatalog, listed: ReadonlyMap<string, VibeListModel>, routes: VibeModelRoutes = readVibeModelRoutes()): Model<Api>[] {
+	const byName = new Map<string, Model<Api>>();
+	for (const model of listed.values()) {
+		if (!routes.mistralServed(model.alias)) continue;
+		const entry = catalog.models.find((catalogModel) => catalogModel.id === model.modelName);
+		if (entry && entry.id !== model.alias) byName.set(model.alias, entry);
+	}
+	const cached = catalog.models.filter((model) => listed.has(model.id) && !byName.has(model.id));
 	const known = new Set(cached.map((model) => model.id));
-	return [...cached, ...[...listed.values()].filter((model) => !known.has(model.alias)).map(toListedVibeModel)];
+	const rest = [...listed.values()].filter((model) => !known.has(model.alias)).map((model) => {
+		const entry = byName.get(model.alias);
+		return entry ? { ...entry, id: model.alias } : toListedVibeModel(model);
+	});
+	return [...cached, ...rest];
 }
 
 /**

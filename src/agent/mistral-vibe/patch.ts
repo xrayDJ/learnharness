@@ -15,7 +15,7 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
 /**
  * A `sitecustomize.py` that Vibe's own Python loads at startup when LearnHarness
  * puts its folder on PYTHONPATH. No Vibe file is changed; your `vibe` in a terminal
- * never loads it. Verified against Vibe 3.2.3 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
+ * never loads it. Verified against Vibe 3.2.5 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
  *
  * Every configuration Vibe hands its native core passes through
  * HarnessSession.create/restore/apply as JSON (argument 0). The patch wraps that
@@ -30,6 +30,10 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
  * every turn of a LearnHarness chat routes alike (Vibe would use a new session's id).
  * Paths in Vibe's throwaway session store, which vary per process and reach the
  * system prompt, are given one fixed name so that prompt, and the cache, stay stable.
+ * Vibe 3.2.5's model_facts.max_images and compaction_model_max_images are left
+ * unchanged: LearnHarness adopts Vibe's provider-specific image limits.
+ * Automatic compaction is disabled in settings.context: LearnHarness's own
+ * between-turn compactor is the only compaction system.
  *
  * Fail-safe: inside Vibe, any hook that cannot apply stops the process with exit
  * code 78 and a message on stderr; Vibe never runs half-patched. Other Python
@@ -69,6 +73,8 @@ def _rewrite(node):
     node = {key: _rewrite(value) for key, value in node.items()}
     if isinstance(node.get("path"), str):
         node["path"] = THROWAWAY_STORE.sub(STABLE_STORE, node["path"])
+    if "compaction" in node and isinstance(node.get("model_facts"), dict):
+        node["compaction"] = dict(DISABLED)
     if "programmatic" in node and "command_environment" in node:
         node["model_wait"] = dict(DISABLED)
         if isinstance(node["programmatic"], dict):

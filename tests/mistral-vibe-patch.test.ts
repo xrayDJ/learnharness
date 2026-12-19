@@ -1,7 +1,7 @@
 /**
  * The LearnHarness patch for Mistral Vibe (src/agent/mistral-vibe/patch.ts), run by a real
  * Python against small stand-ins for the Vibe modules it hooks. The live behaviour against
- * Vibe 3.2.3 itself is verified by hand (see docs/mistral-vibe.md).
+ * Vibe 3.2.5 itself is verified by hand (see docs/mistral-vibe.md).
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE, VIBE_PATCH_SOURCE } from
 const PYTHON = spawnSync("python3", ["--version"]).status === 0 ? "python3" : null;
 const skip = PYTHON === null ? "python3 is not installed" : false;
 
-/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.3. */
+/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.5. */
 const FAKE_VIBE: Record<string, string> = {
 	"mistralai_vibe_local_harness/__init__.py": "from mistralai_vibe_local_harness._native import HarnessSession\n",
 	"mistralai_vibe_local_harness/_native.py": `
@@ -35,8 +35,8 @@ class HarnessSession:
         received.append(("create", json.loads(config)))
         return Session()
     @staticmethod
-    def restore(config, checkpoint):
-        received.append(("restore", json.loads(config)))
+    def restore(config, checkpoint, moved_from_json=None):
+        received.append(("restore", json.loads(config), moved_from_json))
         return Session()
 `,
 	"vibe/__init__.py": "",
@@ -75,6 +75,16 @@ const TOOL_SETTINGS = {
 	subagents: { mode: "disabled" }, background_processes: { mode: "disabled" },
 	command_environment: { mode: "unix" }, large_output: { mode: "filesystem" },
 };
+const CONTEXT_SETTINGS = {
+	compaction: { mode: "automatic" },
+	model_facts: {
+		context_window: 262_144, compaction_threshold: 202_144, compaction_threshold_max: 238_144,
+		input_modalities: ["text", "image"], max_images: 8, image_cost: { kind: "fixed", tokens: 3080 },
+	},
+	compaction_model_max_images: 4,
+};
+const EXPECTED_CONTEXT_SETTINGS = { ...CONTEXT_SETTINGS, compaction: { mode: "disabled" } };
+const MOVED_FROM_JSON = JSON.stringify(CONTEXT_SETTINGS);
 const CAPABILITIES = {
 	tool_groups: [
 		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "programmatic" }] },
@@ -87,10 +97,10 @@ const CAPABILITIES = {
 const SCRIPT = `
 import json, sys
 from mistralai_vibe_local_harness import _native, HarnessSession as root_level
-config = json.dumps({"settings": {"tools": ${JSON.stringify(TOOL_SETTINGS)}}, "capabilities": ${JSON.stringify(CAPABILITIES)}, "plugins": [{"path": "/tmp/vibe-session-logging-disabled-ab12cd/plugins/packages/b7/hash", "capabilities": {"tool_groups": [], "skills": [{"name": "s"}]}}, {"path": "/home/u/.vibe/plugin-data/mine", "capabilities": {"tool_groups": [], "skills": []}}]})
+config = json.dumps({"settings": {"tools": ${JSON.stringify(TOOL_SETTINGS)}, "context": ${JSON.stringify(CONTEXT_SETTINGS)}}, "capabilities": ${JSON.stringify(CAPABILITIES)}, "plugins": [{"path": "/tmp/vibe-session-logging-disabled-ab12cd/plugins/packages/b7/hash", "capabilities": {"tool_groups": [], "skills": [{"name": "s"}]}}, {"path": "/home/u/.vibe/plugin-data/mine", "capabilities": {"tool_groups": [], "skills": []}}]})
 session = _native.HarnessSession.create(config, "[]")
-_native.HarnessSession.restore(config, "{}")
-session.apply(json.dumps({"type": "reconfigure", "update": {"capabilities": {"tool_groups": [], "skills": [{"name": "late"}]}}}))
+_native.HarnessSession.restore(config, "{}", moved_from_json=${JSON.stringify(MOVED_FROM_JSON)})
+session.apply(json.dumps({"type": "reconfigure", "changes": [{"type": "settings", "value": {"tools": ${JSON.stringify(TOOL_SETTINGS)}, "context": ${JSON.stringify(CONTEXT_SETTINGS)}}}, {"type": "capabilities", "value": {"tool_groups": [], "skills": [{"name": "late"}]}}]}))
 from vibe.acp.agent import LocalHarnessOptions, SessionOptions
 from vibe.app_server._runtime_resources import ModelConfigWriteParams
 from mistralai_vibe_local_harness.vibe._runtime_config import LocalRuntimeAdapterConfig
@@ -138,7 +148,15 @@ test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, t
 	assert.equal(result.status, 0, result.stderr);
 	const output = JSON.parse(result.stdout) as {
 		headers: Record<string, string>;
-		received: [string, { settings?: { tools: Record<string, unknown> }; capabilities?: typeof CAPABILITIES; plugins?: { path: string; capabilities: { skills: unknown[] } }[]; update?: { capabilities: { skills: unknown[] } } }][];
+		received: [string, {
+			settings?: { tools: Record<string, unknown>; context?: typeof CONTEXT_SETTINGS };
+			capabilities?: typeof CAPABILITIES;
+			plugins?: { path: string; capabilities: { skills: unknown[] } }[];
+			changes?: [
+				{ type: "settings"; value: { tools: Record<string, unknown>; context: typeof CONTEXT_SETTINGS } },
+				{ type: "capabilities"; value: { tool_groups: unknown[]; skills: unknown[] } },
+			];
+		}, string?][];
 		same_class_at_package_level: boolean; checkpoint: string; system_prompt: string; write: Record<string, unknown>;
 	};
 	assert.deepEqual(output.received.map(([method]) => method), ["create", "restore", "apply"]);
@@ -151,6 +169,10 @@ test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, t
 		command_environment: { mode: "disabled" },
 		large_output: { mode: "disabled" },
 	});
+	assert.deepEqual(created.settings!.context, EXPECTED_CONTEXT_SETTINGS, "create disables Vibe compaction and preserves its image limits");
+	assert.deepEqual(created.settings!.context!.model_facts.image_cost, { kind: "fixed", tokens: 3080 }, "Vibe's fixed image cost rule survives the rewrite");
+	assert.deepEqual(output.received[1]![1].settings?.context, EXPECTED_CONTEXT_SETTINGS, "restore rewrites the config it is given too");
+	assert.equal(output.received[1]![2], MOVED_FROM_JSON, "restore leaves moved_from_json, the context the session was written with, alone");
 	assert.deepEqual(created.capabilities!.tool_groups, [
 		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "direct" }] },
 		{ name: "mcp_other", tools: [{ name: "x", exposure: "programmatic" }] },
@@ -159,7 +181,12 @@ test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, t
 	assert.deepEqual(created.plugins![0]!.capabilities.skills, [], "plugin contexts carry no skills either");
 	assert.deepEqual(created.plugins!.map((plugin) => plugin.path), ["vibe-session-store/plugins/packages/b7/hash", "/home/u/.vibe/plugin-data/mine"],
 		"the throwaway store's random folder gets one fixed name, so the system prompt and its cache stay stable across turns; other paths stay");
-	assert.deepEqual(output.received[2]![1].update!.capabilities.skills, [], "nor do later reconfigurations");
+	const changes = output.received[2]![1].changes!;
+	assert.deepEqual(changes.map((change) => change.type), ["settings", "capabilities"], "a reconfiguration arrives as Vibe 3.2.5's change list");
+	const [settingsChange, capabilitiesChange] = changes;
+	assert.deepEqual(settingsChange.value.context, EXPECTED_CONTEXT_SETTINGS, "later reconfigurations cannot re-enable Vibe compaction");
+	assert.deepEqual(settingsChange.value.context.model_facts.image_cost, { kind: "fixed", tokens: 3080 }, "nor set aside Vibe's image cost");
+	assert.deepEqual(capabilitiesChange.value, { tool_groups: [], skills: [] }, "the capabilities change keeps its place, without the skills it carried");
 	assert.equal(output.same_class_at_package_level, true, "names imported before the patch ran are replaced too");
 	assert.equal(output.checkpoint, "checkpoint", "everything else reaches the native session unchanged");
 	assert.equal(output.system_prompt, "Teach well.");
@@ -173,8 +200,9 @@ test("switched off, or in a Python that is not Vibe's, nothing changes", { skip 
 	const { run } = fixture(t);
 	const off = run({ LH_VIBE_TOOLS_ONLY: undefined });
 	assert.equal(off.status, 0, off.stderr);
-	const output = JSON.parse(off.stdout) as { received: [string, { capabilities?: typeof CAPABILITIES }][]; system_prompt: string | null; write: Record<string, unknown> };
+	const output = JSON.parse(off.stdout) as { received: [string, { settings?: { context?: typeof CONTEXT_SETTINGS }; capabilities?: typeof CAPABILITIES }][]; system_prompt: string | null; write: Record<string, unknown> };
 	assert.deepEqual(output.received[0]![1].capabilities, CAPABILITIES);
+	assert.deepEqual(output.received[0]![1].settings?.context, CONTEXT_SETTINGS, "ordinary Vibe keeps its automatic compaction policy");
 	assert.equal(output.system_prompt, null);
 	assert.equal(output.write.session_only, undefined);
 	const { run: runElsewhere } = fixture(t, {});

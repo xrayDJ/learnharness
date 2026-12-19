@@ -31,7 +31,7 @@ function compareVersionParts(left: number[], right: number[]): number {
 	return differing === -1 ? 0 : left[differing]! - right[differing]!;
 }
 
-/** Parses `vibe 3.2.3` (optionally with a fourth build part, ignored). */
+/** Parses `vibe 3.2.5` (optionally with a fourth build part, ignored). */
 export function parseVibeVersion(output: string): number[] | null {
 	const match = /^(?:vibe )?(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$/.exec(output.trim());
 	if (!match) return null;

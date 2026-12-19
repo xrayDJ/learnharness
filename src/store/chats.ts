@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { PATHS } from "../../config.ts";
 import { emit } from "../core/events.ts";
 import type { ChatStore } from "../core/ports.ts";
-import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
+import type { ChatRecord, ChatSettings, ChatSummary, ExtractionRunUsage, ImageAnnotation, ImageSnapshot, PlanTree, SideChatThread, TurnUsage } from "../core/contracts.ts";
 import { CURRENT_CHAT_VERSION } from "../core/contracts.ts";
 import type { LhMessage } from "../core/native-messages.ts";
 import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
@@ -86,7 +86,7 @@ function listChats(): ChatSummary[] {
 			.filter((f) => f.endsWith(".json"))
 			.map((f) => getChat(f.slice(0, -5)))
 			.filter((r): r is ChatRecord => r !== null)
-			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, sideChats: _sideChats, ...summary }) => {
+			.map(({ messages, tree, turns, extractions, imageSnapshots: _imageSnapshots, imageAnnotations: _imageAnnotations, sideChats: _sideChats, ...summary }) => {
 				// Per-record isolation (Wave B): a record whose messages fail the
 				// projection (e.g. pre-Wave-B UIMessage-format scratch — the
 				// zero-back-compat wipe makes these "corrupt") must not blank the
@@ -150,6 +150,15 @@ function saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot)
 	record.imageSnapshots = { ...record.imageSnapshots, [snapshotId]: {
 		mimeType: image.mimeType, data: image.data, width: image.width, height: image.height,
 	} };
+	writeChat(record);
+}
+
+/** A synchronous read/merge/write replaces one image's analysis while every other entry is kept. */
+function saveImageAnnotation(id: string, imageId: string, annotation: ImageAnnotation): void {
+	if (!/^[a-f0-9]{64}$/.test(imageId)) throw new Error("Invalid image annotation identity");
+	const record = getChat(id);
+	if (!record) throw new Error(`Chat not found: ${id}`);
+	record.imageAnnotations = { ...record.imageAnnotations, [imageId]: annotation };
 	writeChat(record);
 }
 
@@ -249,6 +258,7 @@ export const chatStore: ChatStore = {
 	listChats,
 	saveMessages,
 	saveImageSnapshot,
+	saveImageAnnotation,
 	saveTree,
 	saveSettings,
 	renameChat,

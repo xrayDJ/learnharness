@@ -6,6 +6,9 @@
  * FAKE_VIBE_SCENARIO, a JSON array of steps:
  *   { "say": "text", "id"?: "m1", "split"?: 2 }   agent_message_chunk(s), text split into `split` pieces
  *   { "think": "text", "id"?: "t1" }              agent_thought_chunk
+ *   { "usage_update": { "used", "promptTokens", "completionTokens", "totalTokens" } }
+ *                                                 session/update usage_update: the latest call's
+ *                                                 tokens, with the turn's cumulative _meta
  *   { "call": { "name", "arguments" } }           call the LearnHarness bridge from VIBE_MCP_SERVERS,
  *                                                 then say "result: …" / "error: …"
  *   { "listTools": true }                         say the bridge's tool names
@@ -21,6 +24,8 @@
  * description, the levels in _meta.thinking_levels). FAKE_VIBE_RECORD receives the
  * cwd, the VIBE_*, PYTHON* and LH_* env, every request and the tutor's prompt
  * (the file LH_VIBE_SYSTEM_PROMPT_FILE names, which the real patch would read).
+ * A session/prompt with more than 8 image blocks is answered with an error (code
+ * -31007, "Too many images: n > 8") and runs no step, like Vibe's provider image limit.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -28,7 +33,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 if (process.argv[2] === "--version") {
-	process.stdout.write(`${process.env.FAKE_VIBE_VERSION ?? "vibe 3.2.3"}\n`);
+	process.stdout.write(`${process.env.FAKE_VIBE_VERSION ?? "vibe 3.2.5"}\n`);
 	process.exit(0);
 }
 
@@ -66,6 +71,7 @@ const answers = new Map();
 const askClient = (method, params) => new Promise((resolve) => { const id = nextOwnId++; answers.set(id, resolve); send({ id, method, params }); });
 let counter = 0;
 const chunk = (sessionUpdate, text, messageId) => send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate, messageId, content: { type: "text", text } } } });
+const usageUpdate = (update) => send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "usage_update", used: update.used, _meta: { promptTokens: update.promptTokens, completionTokens: update.completionTokens, totalTokens: update.totalTokens } } } });
 const say = (text, id = `m${++counter}`, split = 1) => {
 	const size = Math.max(1, Math.ceil(text.length / split));
 	for (let index = 0; index < text.length; index += size) chunk("agent_message_chunk", text.slice(index, index + size), id);
@@ -76,6 +82,7 @@ async function runPrompt(id) {
 	for (const step of scenario) {
 		if (step.say !== undefined) say(step.say, step.id, step.split);
 		if (step.think !== undefined) chunk("agent_thought_chunk", step.think, step.id ?? `t${++counter}`);
+		if (step.usage_update) usageUpdate(step.usage_update);
 		if (step.raw !== undefined) process.stdout.write(`${step.raw}\n`);
 		if (step.stderr) process.stderr.write(step.stderr);
 		if (step.listTools) say((await (await bridge()).listTools()).tools.map((tool) => tool.name).join(","));
@@ -122,6 +129,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 		if (params.configId === "model" && !aliases.includes(params.value)) return send({ id, error: { code: -32602, message: `Unknown model: ${params.value}` } });
 		return send({ id, result: { configOptions: [] } });
 	}
-	if (method === "session/prompt") { void runPrompt(id); return; }
+	if (method === "session/prompt") {
+		const images = Array.isArray(params.prompt) ? params.prompt.filter((block) => block?.type === "image").length : 0;
+		if (images > 8) return send({ id, error: { code: -31007, message: `Too many images: ${images} > 8` } });
+		void runPrompt(id);
+		return;
+	}
 	send({ id, error: { code: -32601, message: `unknown method ${method}` } });
 });

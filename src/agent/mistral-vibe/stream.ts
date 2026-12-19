@@ -26,7 +26,7 @@ import { LEARNHARNESS_WEB_SEARCH_TOOL, toVibeEnv, toVibeThinking } from "./cli-c
 import { MistralVibeError } from "./constants.ts";
 import { runVibeAcp, VibeLaunchError, type RunVibe } from "./launch.ts";
 import { createVibeToolBridge, type PendingToolCall, type VibeToolBridge } from "./tool-bridge.ts";
-import { toVibeInput, type AcpPromptBlock } from "./transcript.ts";
+import { toVibeInput, type AcpPromptBlock, type VibeImageContext } from "./transcript.ts";
 import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE } from "./patch.ts";
 import { createVibeTurnDir, removeVibeTurnDir, type VibeTurnDir } from "./turn-dir.ts";
 
@@ -43,6 +43,9 @@ const STOP_REASONS: Record<string, StopReason> = {
 
 /** A piece of streamed model output; `messageId` separates Vibe's blocks. */
 export type VibeChunk = { kind: "text" | "thinking"; messageId: string; text: string };
+
+/** One `usage_update` notification: the latest call's prompt plus output tokens, and its own output. */
+export type VibeUsageUpdate = { used: number; completionTokens: number };
 
 /** The `session/prompt` result: why the run stopped and what it used. */
 export type VibeRunResult = { stopReason: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number } | null };
@@ -178,6 +181,16 @@ export function parseVibeChunk(params: Record<string, unknown>): VibeChunk | nul
 	return { kind, messageId: typeof update.messageId === "string" ? update.messageId : "", text: update.content.text };
 }
 
+/** Reads `session/update` notifications that report a model call's usage; its `_meta` counts are cumulative. */
+export function parseVibeUsageUpdate(params: Record<string, unknown>): VibeUsageUpdate | null {
+	const update = params.update as { sessionUpdate?: unknown; used?: unknown; _meta?: { completionTokens?: unknown } } | undefined;
+	if (update?.sessionUpdate !== "usage_update") return null;
+	const used = update.used;
+	const completionTokens = update._meta?.completionTokens;
+	if (typeof used !== "number" || !Number.isFinite(used) || typeof completionTokens !== "number" || !Number.isFinite(completionTokens)) return null;
+	return { used, completionTokens };
+}
+
 /** Reads the `session/prompt` result. Input counts include cached reads, which Pi keeps apart. */
 export function parseVibeRunResult(result: Record<string, unknown>): VibeRunResult {
 	const usage = result.usage as Record<string, unknown> | undefined;
@@ -222,6 +235,9 @@ class VibeProcess implements LiveProcess {
 	private readonly cancelledIds = new Set<string>();
 	/** Output streamed while a call was held belongs to the next response. */
 	private backlog: VibeChunk[] = [];
+	/** The latest `usage_update` and the one before it; a tool continuation keeps both. */
+	private latestUsage: VibeUsageUpdate | undefined;
+	private previousUsage: VibeUsageUpdate | undefined;
 
 	constructor(
 		private readonly child: ChildProcessWithoutNullStreams,
@@ -234,7 +250,11 @@ class VibeProcess implements LiveProcess {
 		private conversation: unknown[],
 	) {
 		this.connection = new AcpConnection(child, {
-			onNotification: (method, params) => { if (method === "session/update") this.handleChunk(parseVibeChunk(params)); },
+			onNotification: (method, params) => {
+				if (method !== "session/update") return;
+				this.recordUsage(params);
+				this.handleChunk(parseVibeChunk(params));
+			},
 			onRequest: (method, params) => {
 				if (method === "session/request_permission") return refusePermission(params);
 				throw new Error(`${method} is not supported`);
@@ -271,7 +291,16 @@ class VibeProcess implements LiveProcess {
 			this.endRun(null, error instanceof AcpRequestError ? error.message : START_FAILED_MESSAGE);
 			return;
 		}
-		this.endRun(parseVibeRunResult(result), "");
+		this.endRun(this.runResult(result), "");
+	}
+
+	/** The prompt answer's usage covers every call of the turn; the latest `usage_update` describes only the last one. */
+	private runResult(result: Record<string, unknown>): VibeRunResult {
+		const parsed = parseVibeRunResult(result);
+		const latest = this.latestUsage;
+		if (!latest) return parsed;
+		const output = Math.max(0, latest.completionTokens - (this.previousUsage?.completionTokens ?? 0));
+		return { stopReason: parsed.stopReason, usage: { input: Math.max(0, latest.used - output), output, cacheRead: 0, cacheWrite: 0, total: latest.used } };
 	}
 
 	canContinue(owner: symbol, sessionId: string | undefined, configuration: unknown, messages: Message[], results: ToolResultMessage[]): boolean {
@@ -351,6 +380,13 @@ class VibeProcess implements LiveProcess {
 		} else this.kill(); // No trusted scope: return the call, then use fresh replay.
 	}
 
+	private recordUsage(params: Record<string, unknown>): void {
+		const update = parseVibeUsageUpdate(params);
+		if (!update) return;
+		this.previousUsage = this.latestUsage;
+		this.latestUsage = update;
+	}
+
 	private handleChunk(chunk: VibeChunk | null): void {
 		if (!chunk || this.stopping) return;
 		if (this.turn.finished) this.backlog.push(chunk);
@@ -426,9 +462,10 @@ async function startProcess(
 	owner: symbol,
 	configuration: unknown,
 	thinking: string | undefined,
+	imageContext: VibeImageContext | undefined,
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
-	const input = toVibeInput(context.messages, model.input.includes("image"));
+	const input = toVibeInput(context.messages, model.input.includes("image"), imageContext);
 	// A research turn carries LearnHarness's web search, which needs a search API key: there Vibe's
 	// own `web_search` stands in for it, so the model gets one working search tool.
 	const research = input.tools.some((tool) => tool.name === LEARNHARNESS_WEB_SEARCH_TOOL);
@@ -479,9 +516,17 @@ export function patchRefusalMessage(stderr: string): string {
 	return `Mistral Vibe could not be prepared for LearnHarness${reason ? `: ${reason}` : ""}.`;
 }
 
-export function createMistralVibeStreamFunction(runVibe: RunVibe): StreamFunction<Api, SimpleStreamOptions> {
+/** The Vibe stream function, plus the conversation's image context for this turn. */
+export type VibeStreamFunction = (
+	model: Model<Api>,
+	context: TranscriptContext,
+	options?: SimpleStreamOptions,
+	imageContext?: VibeImageContext,
+) => AssistantMessageEventStream;
+
+export function createMistralVibeStreamFunction(runVibe: RunVibe): VibeStreamFunction {
 	const owner = Symbol("mistral-vibe stream owner");
-	return (model, context, options) => {
+	return (model, context, options, imageContext) => {
 		const stream = createAssistantMessageEventStream();
 		const turn = new VibeTurn(stream, model);
 		const thinking = toVibeThinking(model, options?.reasoning);
@@ -489,12 +534,18 @@ export function createMistralVibeStreamFunction(runVibe: RunVibe): StreamFunctio
 		const configuration = { request: configurationForReuse(model, context, thinking ?? "default") };
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
-		startProcess(runVibe, turn, model, context, options, owner, configuration, thinking).catch((error: unknown) => {
+		startProcess(runVibe, turn, model, context, options, owner, configuration, thinking, imageContext).catch((error: unknown) => {
 			console.error("vibe-acp turn failed:", error);
 			turn.fail(options?.signal?.aborted ? ABORT_MESSAGE : error instanceof VibeLaunchError ? error.message : START_FAILED_MESSAGE, options?.signal?.aborted ? "aborted" : "error");
 		});
 		return stream;
 	};
+}
+
+/** A Pi-shaped stream function for one turn's image context. */
+export function withVibeImageContext(streamFn: StreamFunction, imageContext: VibeImageContext): StreamFunction {
+	const vibe = streamFn as VibeStreamFunction;
+	return (model, context, options) => vibe(model, context, options, imageContext);
 }
 
 export const streamMistralVibe = createMistralVibeStreamFunction(runVibeAcp);

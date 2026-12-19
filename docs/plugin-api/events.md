@@ -184,9 +184,11 @@ Web subscription state changed. No account or credential data on the bus.
 
 ### ServerEvents "record-changed"
 
-A chat's record changed WITHOUT a turn (the silent dismissal write).
-Same notify-then-fetch contract as the turn events: open views of
-the chat refetch and adopt the durable record.
+A chat's record changed outside the turn's own message flow — the
+silent dismissal write, or background work such as image analysis
+that can land mid-turn. Same notify-then-fetch contract as the turn
+events: open views refetch and adopt the durable record, and each
+listener decides what to do while a stream is active.
 
 ```ts
 "record-changed": {

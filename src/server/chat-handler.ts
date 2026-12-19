@@ -7,6 +7,7 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { MISTRAL_VIBE_PROVIDER } from "../agent/mistral-vibe/constants.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
@@ -14,6 +15,7 @@ import { SubscriptionRequestCycle, type SubscriptionDispatchLifecycle } from "..
 import { reconstructRequestCause } from "../core/native-messages.ts";
 import { createJobRunner } from "../agent/subagents/runner.ts";
 import { createExtractionPipeline } from "../agent/subagents/extraction.ts";
+import { getMistralOcr, mistralOcrEnabled } from "../agent/subagents/mistral-ocr.ts";
 import type { ModelRole } from "../../config.ts";
 import {
 	deliverJobResult,
@@ -52,6 +54,7 @@ import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope, 
 import { beginTurn, endTurn, isTurnRunning } from "./turn-liveness.ts";
 import { claimPreparingTurn, type TurnPreparation } from "./turn-preparation.ts";
 import { applyParkedDismissal } from "./dismissal-park.ts";
+import { createImageAnalysis } from "./image-analysis.ts";
 import { sideConversationEntries } from "../core/side-chat.ts";
 import { sideChats, type SideChatService } from "./side-chat.ts";
 import { SIDE_CONTEXT_BUDGET_ERROR, sideBudgetRetryDrops, sideContextWindow } from "./side-context-budget.ts";
@@ -132,6 +135,20 @@ const jobRunner = createJobRunner({
 	searchProvider,
 	// Settings → PDF reading → Mistral OCR (owner, 2026-12-12), read per PDF job.
 	mistralOcrAllowed,
+});
+/** Each turn's image analysis: every conversation image without a stored
+ *  annotation is analyzed once, in the background; the turn's agent reads
+ *  the record's annotations. The OCR client resolves through the test seam. */
+const imageAnalysis = createImageAnalysis({
+	chatStore: {
+		getChat: (id) => stores.chatStore.getChat(id) ?? undefined,
+		saveImageAnnotation: (id, imageId, annotation) => stores.chatStore.saveImageAnnotation(id, imageId, annotation),
+	},
+	ocr: {
+		ocrImage: (data, mimeType, options) => getMistralOcr().ocrImage(data, mimeType, options),
+	},
+	allowed: () => mistralOcrAllowed() && mistralOcrEnabled(),
+	announce: (chatId) => emit("record-changed", { chatId }),
 });
 /** The app's ONE extraction pipeline instance — both front doors share it:
  *  quiz-triggered session runs (turn-service) and notes imports
@@ -630,6 +647,11 @@ export async function handleChatInput(
 		console.error(`[chat ${chatId}] write-ahead persist failed:`, err);
 		return new Response("Your input could not be saved. Please try again.", { status: 500 });
 	}
+	// Every image without a stored annotation is analyzed once, in the
+	// background, when this turn runs on Mistral Vibe, the one engine
+	// that reads the annotations; this turn's agent reads the record's
+	// annotations below.
+	if (conversationEngine.model.provider === MISTRAL_VIBE_PROVIDER) imageAnalysis.startForChat(chatId, agentMessages);
 	// Visibility bookkeeping is not the canonical save. Its failure must
 	// neither misreport a saved input as lost nor prevent the turn running.
 	try {
@@ -699,6 +721,7 @@ export async function handleChatInput(
 		callPurpose,
 		requestCycle,
 		messages: asAgentMessages(agentMessages),
+		imageAnnotations: record.imageAnnotations,
 		validateContext: (messages) => {
 			// This is the SDK's ACTUAL request, after both prepared references
 			// and already-drained steering have joined it. A pre-queue estimate

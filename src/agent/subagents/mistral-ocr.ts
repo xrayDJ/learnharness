@@ -47,6 +47,14 @@ export interface OcrDocumentText {
 	pagesProcessed: number;
 }
 
+export interface OcrImageText {
+	/** The image's text, markdown image references removed — "" when it has none. */
+	ocrText: string;
+	/** The annotation's two fields as one text, or null when the response has none. */
+	description: string | null;
+	model: string;
+}
+
 export interface OcrRequestOptions {
 	/** Page selection (1-based). Absent = every page. */
 	pages?: number[];
@@ -57,6 +65,15 @@ export interface OcrRequestOptions {
 
 export interface OcrClient {
 	ocrPdf(data: Uint8Array, options?: OcrRequestOptions): Promise<OcrDocumentText>;
+}
+
+/** The live client: the PDF operation plus the one-image operation. */
+export interface MistralOcrClient extends OcrClient {
+	ocrImage(
+		data: Uint8Array,
+		mimeType: "image/png" | "image/jpeg",
+		options?: { signal?: AbortSignal },
+	): Promise<OcrImageText>;
 }
 
 export type MistralOcrFailureKind = "auth" | "invalid" | "too-large" | "transient";
@@ -74,7 +91,7 @@ export class MistralOcrError extends Error {
 }
 
 /** Test seam (the headlessOverride precedent): undefined in production. */
-export const mistralOcrOverride: { current?: OcrClient } = {};
+export const mistralOcrOverride: { current?: Partial<MistralOcrClient> } = {};
 
 function apiKey(): string {
 	const key = process.env.MISTRAL_API_KEY?.trim();
@@ -230,14 +247,101 @@ async function requestOcr(
 	return { pages: out, pagesProcessed, model: typeof modelName === "string" && modelName ? modelName : model };
 }
 
+/** The annotation format a standalone image needs: bbox_annotation_format is
+ *  for page regions and yields nothing here. */
+const IMAGE_ANNOTATION_FORMAT = {
+	type: "json_schema",
+	json_schema: {
+		name: "image_annotation",
+		schema: {
+			type: "object",
+			properties: {
+				image_type: { type: "string" },
+				short_description: { type: "string" },
+			},
+			required: ["image_type", "short_description"],
+		},
+	},
+};
+
+const MARKDOWN_IMAGE_REFERENCE = /!\[[^\]]*\](\([^()]*(?:\([^()]*\)[^()]*)*\)|\[[^\]]*\])/g;
+
+/** Drawings come back as nothing but image references; the text is the deliverable. */
+function stripImageReferences(markdown: string): string {
+	return markdown.replace(MARKDOWN_IMAGE_REFERENCE, "");
+}
+
+/** The annotation's two fields as one short text — absent, unparsable or
+ *  fieldless annotations have no description. */
+function imageDescription(annotation: unknown): string | null {
+	let value = annotation;
+	if (typeof value === "string") {
+		try {
+			value = JSON.parse(value) as unknown;
+		} catch {
+			return null;
+		}
+	}
+	if (typeof value !== "object" || value === null) return null;
+	const fields = value as { image_type?: unknown; short_description?: unknown };
+	const imageType = typeof fields.image_type === "string" ? fields.image_type : null;
+	const shortDescription = typeof fields.short_description === "string" ? fields.short_description : null;
+	if (imageType !== null && shortDescription !== null) return `${imageType}: ${shortDescription}`;
+	return imageType ?? shortDescription;
+}
+
+type OcrImageDocument = { type: "image_url"; image_url: string } | { file_id: string };
+
+/** One image in, its text and description out — no page selection, so no bisection. */
+async function requestImageOcr(
+	document: OcrImageDocument,
+	model: string,
+	signal: AbortSignal | undefined,
+): Promise<OcrImageText> {
+	const response = await fetchBody(`${MISTRAL_OCR_BASE_URL}/v1/ocr`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${apiKey()}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			model,
+			document,
+			document_annotation_format: IMAGE_ANNOTATION_FORMAT,
+			include_image_base64: false,
+		}),
+	}, signal);
+	const parsed: unknown = await response.json().catch(() => {
+		throw new MistralOcrError("transient", "Mistral OCR returned an unreadable response.");
+	});
+	const rows = (parsed as { pages?: unknown })?.pages;
+	if (!Array.isArray(rows)) throw new MistralOcrError("transient", "Mistral OCR returned no pages.");
+	const markdown: string[] = [];
+	for (const row of rows) {
+		const page = (row as { markdown?: unknown })?.markdown;
+		if (typeof page !== "string") {
+			throw new MistralOcrError("transient", "Mistral OCR returned a non-text page.");
+		}
+		markdown.push(stripImageReferences(page));
+	}
+	const modelName = (parsed as { model?: unknown })?.model;
+	return {
+		ocrText: markdown.join("\n").trim(),
+		description: imageDescription((parsed as { document_annotation?: unknown })?.document_annotation),
+		model: typeof modelName === "string" && modelName ? modelName : model,
+	};
+}
+
 /** Upload once, then OCR by file_id — the path for documents whose base64
  *  body would exceed the request cap. */
-async function uploadForOcr(data: Uint8Array, signal: AbortSignal | undefined): Promise<string> {
+async function uploadForOcr(
+	data: Uint8Array,
+	fileName: string,
+	mimeType: string,
+	signal: AbortSignal | undefined,
+): Promise<string> {
 	const form = new FormData();
 	form.append("purpose", "ocr");
 	// Copy into a fresh ArrayBuffer-backed view: BlobPart refuses a
 	// Uint8Array<ArrayBufferLike> (the bytes may live on a shared buffer).
-	form.append("file", new File([new Uint8Array(data)], "document.pdf", { type: "application/pdf" }));
+	form.append("file", new File([new Uint8Array(data)], fileName, { type: mimeType }));
 	const response = await fetchBody(`${MISTRAL_OCR_BASE_URL}/v1/files`, {
 		method: "POST",
 		headers: { authorization: `Bearer ${apiKey()}` },
@@ -265,6 +369,10 @@ function pdfDataUrl(data: Uint8Array): string {
 	return `data:application/pdf;base64,${Buffer.from(data).toString("base64")}`;
 }
 
+function imageDataUrl(data: Uint8Array, mimeType: "image/png" | "image/jpeg"): string {
+	return `data:${mimeType};base64,${Buffer.from(data).toString("base64")}`;
+}
+
 interface RunState {
 	model: string;
 	fileId?: string;
@@ -273,7 +381,7 @@ interface RunState {
 
 /** The OCR runner: whole document first, bisecting the page selection only
  *  when a request cannot succeed as sent (owner-approved policy). */
-export function createMistralOcrClient(): OcrClient {
+export function createMistralOcrClient(): MistralOcrClient {
 	async function run(data: Uint8Array, options: OcrRequestOptions, state: RunState): Promise<OcrPageText[]> {
 		const { signal, pageCount } = options;
 		// An absent selection means "every page": materialize it so a failure
@@ -284,7 +392,7 @@ export function createMistralOcrClient(): OcrClient {
 		const document: OcrDocument = state.fileId
 			? { file_id: state.fileId }
 			: base64Size(data.byteLength) + 512 > MAX_OCR_REQUEST_BYTES
-				? { file_id: (state.fileId = await withRetry(() => uploadForOcr(data, signal), signal)) }
+				? { file_id: (state.fileId = await withRetry(() => uploadForOcr(data, "document.pdf", "application/pdf", signal), signal)) }
 				: { type: "document_url", document_url: (state.dataUrl ??= pdfDataUrl(data)) };
 
 		try {
@@ -296,7 +404,7 @@ export function createMistralOcrClient(): OcrClient {
 			// what the cap measures — move it to the Files API and keep the same
 			// selection (no split can help while the bytes ride the request).
 			if (error.kind === "too-large" && "type" in document) {
-				const file_id = state.fileId = await withRetry(() => uploadForOcr(data, signal), signal);
+				const file_id = state.fileId = await withRetry(() => uploadForOcr(data, "document.pdf", "application/pdf", signal), signal);
 				return (await withRetry(() => requestOcr({ file_id }, selection, state.model, signal), signal)).pages;
 			}
 			// A single page (or an unknown page count) cannot be split further:
@@ -317,12 +425,32 @@ export function createMistralOcrClient(): OcrClient {
 			const sorted = [...unique.values()].sort((a, b) => a.number - b.number);
 			return { model, pages: sorted, pagesProcessed: sorted.length };
 		},
+
+		async ocrImage(data, mimeType, options = {}) {
+			const model = mistralOcrModel();
+			const { signal } = options;
+			throwIfAborted(signal);
+			const fileName = mimeType === "image/png" ? "image.png" : "image.jpeg";
+			const document: OcrImageDocument = base64Size(data.byteLength) + 512 > MAX_OCR_REQUEST_BYTES
+				? { file_id: await withRetry(() => uploadForOcr(data, fileName, mimeType, signal), signal) }
+				: { type: "image_url", image_url: imageDataUrl(data, mimeType) };
+			try {
+				return await withRetry(() => requestImageOcr(document, model, signal), signal);
+			} catch (error) {
+				if (!(error instanceof MistralOcrError) || signal?.aborted) throw error;
+				// Too large on a data URL: the bytes are the problem, so the image
+				// rides the Files API and the retry names the file id.
+				if (error.kind !== "too-large" || !("type" in document)) throw error;
+				const file_id = await withRetry(() => uploadForOcr(data, fileName, mimeType, signal), signal);
+				return await withRetry(() => requestImageOcr({ file_id }, model, signal), signal);
+			}
+		},
 	};
 }
 
 const defaultClient = createMistralOcrClient();
 
 /** The live client, unless a test injected one. */
-export function getMistralOcr(): OcrClient {
-	return mistralOcrOverride.current ?? defaultClient;
+export function getMistralOcr(): MistralOcrClient {
+	return { ...defaultClient, ...mistralOcrOverride.current };
 }

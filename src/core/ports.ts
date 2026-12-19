@@ -14,6 +14,7 @@ import type { PluginAgentRecord } from "./plugin-agents.ts";
 import type { PluginTaskRecord } from "./plugin-workers.ts";
 import type {
 	ChatRecord,
+	ImageAnnotation,
 	ImageSnapshot,
 	ChatSettings,
 	ChatSummary,
@@ -66,6 +67,8 @@ export interface ChatStore {
 	saveMessages(id: string, messages: LhMessage[]): void;
 	/** Save a processed picture once, without changing conversation activity/order. */
 	saveImageSnapshot(id: string, snapshotId: string, image: ImageSnapshot): void;
+	/** Add or replace one image's Mistral OCR analysis, keyed by the image's SHA-256 identity. */
+	saveImageAnnotation(id: string, imageId: string, annotation: ImageAnnotation): void;
 	/** Persist the session plan tree (plan tools call this in execute). */
 	saveTree(id: string, tree: PlanTree): void;
 	/** Append one usage entry to the record's turn log (the money channel,

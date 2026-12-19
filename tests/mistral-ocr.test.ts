@@ -38,6 +38,12 @@ const json = (body: unknown, status = 200) =>
 const ocrResponse = (pages: { index: number; markdown: string }[], model = "mistral-ocr-latest") =>
 	json({ model, pages, usage_info: { pages_processed: pages.length, doc_size_bytes: PDF.byteLength } });
 
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+const imageResponse = (pages: { index: number; markdown: string }[], annotation?: unknown) =>
+	json({ model: "mistral-ocr-latest", pages, document_annotation: annotation, usage_info: { pages_processed: pages.length } });
+
 describe("mistral-ocr — the OCR client", () => {
 	const saved = {
 		key: process.env.MISTRAL_API_KEY,
@@ -202,6 +208,178 @@ describe("mistral-ocr — the OCR client", () => {
 		const controller = new AbortController();
 		controller.abort();
 		await assert.rejects(() => createMistralOcrClient().ocrPdf(PDF, { signal: controller.signal }), (error: unknown) =>
+			error instanceof Error && error.name === "AbortError");
+		assert.equal(calls.length, 0);
+	});
+
+	it("sends the documented image request and reads the page text", async () => {
+		const calls = installFetch(() => imageResponse([{ index: 0, markdown: "Sign: exit" }]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(calls.length, 1);
+		const [call] = calls;
+		assert.equal(call!.url, `${MISTRAL_OCR_BASE_URL}/v1/ocr`);
+		assert.equal(call!.init.method, "POST");
+		const headers = call!.init.headers as Record<string, string>;
+		assert.equal(headers.authorization, "Bearer test-key");
+		const body = bodyOf(call!);
+		assert.equal(body.model, "mistral-ocr-latest");
+		assert.deepEqual(body.document, {
+			type: "image_url",
+			image_url: `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`,
+		});
+		const format = body.document_annotation_format as {
+			type: string;
+			json_schema: { name: string; schema: { type: string; properties: Record<string, unknown>; required: string[] } };
+		};
+		assert.equal(format.type, "json_schema");
+		assert.equal(format.json_schema.name, "image_annotation");
+		assert.equal(format.json_schema.schema.type, "object");
+		assert.deepEqual(Object.keys(format.json_schema.schema.properties), ["image_type", "short_description"]);
+		assert.deepEqual(format.json_schema.schema.required, ["image_type", "short_description"]);
+		assert.equal(body.include_image_base64, false);
+		assert.equal(result.ocrText, "Sign: exit");
+		assert.equal(result.description, null);
+		assert.equal(result.model, "mistral-ocr-latest");
+	});
+
+	it("sends the jpeg data URL for image/jpeg", async () => {
+		const calls = installFetch(() => imageResponse([{ index: 0, markdown: "photo" }]));
+		await createMistralOcrClient().ocrImage(JPEG, "image/jpeg");
+		assert.deepEqual(bodyOf(calls[0]!).document, {
+			type: "image_url",
+			image_url: `data:image/jpeg;base64,${Buffer.from(JPEG).toString("base64")}`,
+		});
+	});
+
+	it("reads a JSON-string document_annotation as one description", async () => {
+		installFetch(() => imageResponse(
+			[{ index: 0, markdown: "Slide text" }],
+			JSON.stringify({ image_type: "text", short_description: "A text snippet from a lecture slide" }),
+		));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.description, "text: A text snippet from a lecture slide");
+	});
+
+	it("accepts the annotation already as an object", async () => {
+		installFetch(() => imageResponse(
+			[{ index: 0, markdown: "Slide text" }],
+			{ image_type: "drawing", short_description: "A hand-drawn circuit" },
+		));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.description, "drawing: A hand-drawn circuit");
+	});
+
+	it("uses the one annotation field that is a string", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "Slide text" }], { short_description: "Only a description" }));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.description, "Only a description");
+	});
+
+	it("reports no description without an annotation", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "Slide text" }]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.description, null);
+	});
+
+	it("reports no description when the annotation is not JSON", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "Slide text" }], "not json"));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.description, null);
+	});
+
+	it("keeps the page text and drops every image reference", async () => {
+		installFetch(() => imageResponse([
+			{ index: 0, markdown: "![img-0.jpeg](img-0.jpeg)\nSign: exit" },
+			{ index: 1, markdown: "Second page ![img-1.jpeg](img-1.jpeg)" },
+		]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.ocrText, "Sign: exit\nSecond page");
+	});
+
+	it("drops an inline image reference whose destination has parentheses", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "![x](foo(1).png)\nSign: exit" }]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.ocrText, "Sign: exit");
+	});
+
+	it("drops reference-style image references", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "![chart][ref]\n![chart][]\nSign: exit" }]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.ocrText, "Sign: exit");
+	});
+
+	it("gives an empty text when the page is only image references", async () => {
+		installFetch(() => imageResponse([{ index: 0, markdown: "![img-0.jpeg](img-0.jpeg)" }]));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(result.ocrText, "");
+	});
+
+	it("never retries a rejected key on an image", async () => {
+		const calls = installFetch(() => json({ message: "unauthorized" }, 401));
+		await assert.rejects(() => createMistralOcrClient().ocrImage(PNG, "image/png"), (error: unknown) =>
+			error instanceof MistralOcrError && error.kind === "auth" && error.status === 401);
+		assert.equal(calls.length, 1);
+	});
+
+	it("retries a transient image failure, then succeeds", async () => {
+		let attempt = 0;
+		const calls = installFetch(() => (++attempt === 1 ? json({ message: "boom" }, 500) : imageResponse([{ index: 0, markdown: "ok" }])));
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(calls.length, 2);
+		assert.equal(result.ocrText, "ok");
+	});
+
+	it("moves a 413 image data URL to the Files API and retries by file_id", async () => {
+		const calls = installFetch((call) => {
+			if (call.url.endsWith("/v1/files")) return json({ id: "file-img", purpose: "ocr" });
+			const document = bodyOf(call).document as { file_id?: string };
+			if (document.file_id === "file-img") return imageResponse([{ index: 0, markdown: "from file" }]);
+			return json({ message: "payload too large" }, 413);
+		});
+		const result = await createMistralOcrClient().ocrImage(PNG, "image/png");
+		assert.equal(calls.length, 3);
+		assert.equal(calls[1]!.url, `${MISTRAL_OCR_BASE_URL}/v1/files`);
+		const form = calls[1]!.init.body as FormData;
+		assert.equal(form.get("purpose"), "ocr");
+		const file = form.get("file");
+		assert.ok(file instanceof File);
+		assert.equal(file.name, "image.png");
+		assert.equal(file.type, "image/png");
+		assert.deepEqual(bodyOf(calls[2]!).document, { file_id: "file-img" });
+		assert.equal(result.ocrText, "from file");
+	});
+
+	it("uploads an oversized image instead of building a data URL", async () => {
+		// base64 inflates 4/3: this crosses MAX_OCR_REQUEST_BYTES once encoded.
+		const big = new Uint8Array(Math.ceil((MAX_OCR_REQUEST_BYTES * 3) / 4) + 1_024);
+		const calls = installFetch((call) =>
+			call.url.endsWith("/v1/files") ? json({ id: "file-big-image" }) : imageResponse([{ index: 0, markdown: "big" }]));
+		const result = await createMistralOcrClient().ocrImage(big, "image/jpeg");
+		assert.equal(calls[0]!.url, `${MISTRAL_OCR_BASE_URL}/v1/files`);
+		const file = (calls[0]!.init.body as FormData).get("file");
+		assert.ok(file instanceof File);
+		assert.equal(file.name, "image.jpeg");
+		assert.equal(file.type, "image/jpeg");
+		assert.deepEqual(bodyOf(calls[1]!).document, { file_id: "file-big-image" });
+		assert.equal(result.ocrText, "big");
+	});
+
+	it("rejects an unreadable image response (after the retry budget)", async () => {
+		const calls = installFetch(() => json({ model: "mistral-ocr-latest" }));
+		await assert.rejects(() => createMistralOcrClient().ocrImage(PNG, "image/png"), /returned no pages/);
+		assert.equal(calls.length, 3);
+	});
+
+	it("rejects an image page whose markdown is not text", async () => {
+		installFetch(() => json({ pages: [{ index: 0, markdown: 3 }] }));
+		await assert.rejects(() => createMistralOcrClient().ocrImage(PNG, "image/png"), /non-text page/);
+	});
+
+	it("stops an image call on an aborted signal before any request", async () => {
+		const calls = installFetch(() => imageResponse([{ index: 0, markdown: "never" }]));
+		const controller = new AbortController();
+		controller.abort();
+		await assert.rejects(() => createMistralOcrClient().ocrImage(PNG, "image/png", { signal: controller.signal }), (error: unknown) =>
 			error instanceof Error && error.name === "AbortError");
 		assert.equal(calls.length, 0);
 	});

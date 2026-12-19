@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import type { Api, Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
+import { parse as parseToml } from "smol-toml";
 
 import type { MistralVibeCatalogState } from "../../core/contracts/mistral-vibe.ts";
 import { MISTRAL_VIBE_API, MISTRAL_VIBE_PROVIDER } from "./constants.ts";
@@ -37,6 +38,43 @@ export function vibeConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir = o
 	return path.join(vibeHome(env, homeDir), "config.toml");
 }
 
+/** Which of the models Vibe lists it sends to Mistral's API itself. */
+export interface VibeModelRoutes {
+	mistralServed(alias: string): boolean;
+}
+
+type TomlTable = Record<string, unknown>;
+
+function tomlTables(value: unknown): TomlTable[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter((table): table is TomlTable => !!table && typeof table === "object" && !Array.isArray(table));
+}
+
+/** Vibe's `[[models]]` and `[[providers]]`: a listed model is on Mistral's route unless its entry names a provider
+ *  with another backend, or one with no backend at all. A model with no entry takes Vibe's default route; an
+ *  unreadable config.toml says nothing, so no model is taken to be on Mistral's route and only its alias counts. */
+export function readVibeModelRoutes(configFile: string = vibeConfigPath()): VibeModelRoutes {
+	let config: unknown;
+	try { config = parseToml(fs.readFileSync(/* turbopackIgnore: true */ configFile, "utf8")); } catch { return { mistralServed: () => false }; }
+	const doc = config && typeof config === "object" ? config as TomlTable : {};
+	const backends = new Map<string, unknown>();
+	for (const provider of tomlTables(doc.providers)) {
+		if (typeof provider.name === "string") backends.set(provider.name, provider.backend);
+	}
+	const providers = new Map<string, unknown>();
+	for (const model of tomlTables(doc.models)) {
+		if (typeof model.alias === "string") providers.set(model.alias, model.provider);
+	}
+	return {
+		mistralServed(alias) {
+			if (!providers.has(alias)) return true;
+			const provider = providers.get(alias);
+			if (typeof provider !== "string") return true;
+			return backends.get(provider) === "mistral";
+		},
+	};
+}
+
 type CatalogEntry = {
 	id?: unknown;
 	label?: unknown;
@@ -68,7 +106,7 @@ export interface VibeListModel {
 	thinkingLevels: string[];
 }
 
-/** Vibe 3.2.3's own assumption for a model neither its catalog nor its known-model table knows
+/** Vibe 3.2.5's own assumption for a model neither its catalog nor its known-model table knows
  *  (DEFAULT_CONTEXT_WINDOW): what LearnHarness assumes when it has nothing better. */
 export const VIBE_UNLISTED_MODEL_CONTEXT_WINDOW = 262_144;
 

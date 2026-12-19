@@ -12,6 +12,9 @@
 - [ChatSummary](#chatsummary) — supporting declaration
 - [ExtractionRunUsage](#extractionrunusage) — supporting declaration
 - [ExtractionStageUsage](#extractionstageusage) — supporting declaration
+- [ImageAnnotation](#imageannotation) — supporting declaration
+- [ImageAnnotationFailure](#imageannotationfailure) — supporting declaration
+- [ImageAnnotationSuccess](#imageannotationsuccess) — supporting declaration
 - [ImageSnapshot](#imagesnapshot) — supporting declaration
 - [SideChatAnchor](#sidechatanchor) — supporting declaration
 - [SideChatMessage](#sidechatmessage) — supporting declaration
@@ -157,6 +160,7 @@ export interface ChatRecord {
     updatedAt: string;
     messages: LhMessage[];
     imageSnapshots?: Record<string, ImageSnapshot>;
+    imageAnnotations?: Record<string, ImageAnnotation>;
     kind?: ChatKind;
     tree?: PlanTree;
     turns?: TurnUsage[];
@@ -167,7 +171,7 @@ export interface ChatRecord {
 }
 ```
 
-**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [ChatSettings](contracts-chat.md#chatsettings), [ExtractionRunUsage](contracts-chat.md#extractionrunusage), [ImageAnnotation](contracts-chat.md#imageannotation), [ImageSnapshot](contracts-chat.md#imagesnapshot), [LhMessage](native-messages.md#lhmessage), [PlanTree](contracts-plan.md#plantree), [SideChatThread](contracts-chat.md#sidechatthread), [TurnUsage](contracts-chat.md#turnusage).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -177,6 +181,7 @@ export interface ChatRecord {
 - [updatedAt](#chatrecord-updatedat)
 - [messages](#chatrecord-messages)
 - [imageSnapshots](#chatrecord-imagesnapshots)
+- [imageAnnotations](#chatrecord-imageannotations)
 - [kind](#chatrecord-kind)
 - [tree](#chatrecord-tree)
 - [turns](#chatrecord-turns)
@@ -221,6 +226,14 @@ Session-local processed pictures; artifact records carry references only.
 
 ```ts
 imageSnapshots?: Record<string, ImageSnapshot>;
+```
+
+### ChatRecord imageAnnotations
+
+Mistral OCR analysis of the chat's images, keyed by the SHA-256 hex of the stored image bytes (the identity saveImageSnapshot uses).
+
+```ts
+imageAnnotations?: Record<string, ImageAnnotation>;
 ```
 
 ### ChatRecord kind
@@ -577,6 +590,88 @@ model: string;
 
 ```ts
 steps: CallUsage[];
+```
+
+## ImageAnnotation
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export type ImageAnnotation = ImageAnnotationSuccess | ImageAnnotationFailure;
+```
+
+**Related types:** [ImageAnnotationFailure](contracts-chat.md#imageannotationfailure), [ImageAnnotationSuccess](contracts-chat.md#imageannotationsuccess).
+
+## ImageAnnotationFailure
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface ImageAnnotationFailure {
+    error: string;
+    failedAt: string;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [error](#imageannotationfailure-error)
+- [failedAt](#imageannotationfailure-failedat)
+
+### ImageAnnotationFailure error
+
+```ts
+error: string;
+```
+
+### ImageAnnotationFailure failedAt
+
+```ts
+failedAt: string;
+```
+
+## ImageAnnotationSuccess
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+```ts
+export interface ImageAnnotationSuccess {
+    ocrText: string;
+    description: string | null;
+    model: string;
+    annotatedAt: string;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [ocrText](#imageannotationsuccess-ocrtext)
+- [description](#imageannotationsuccess-description)
+- [model](#imageannotationsuccess-model)
+- [annotatedAt](#imageannotationsuccess-annotatedat)
+
+### ImageAnnotationSuccess ocrText
+
+```ts
+ocrText: string;
+```
+
+### ImageAnnotationSuccess description
+
+```ts
+description: string | null;
+```
+
+### ImageAnnotationSuccess model
+
+```ts
+model: string;
+```
+
+### ImageAnnotationSuccess annotatedAt
+
+```ts
+annotatedAt: string;
 ```
 
 ## ImageSnapshot

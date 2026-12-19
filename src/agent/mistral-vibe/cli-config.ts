@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 
 import { VIBE_PATCH_AFFINITY, VIBE_PATCH_PROMPT_FILE, VIBE_PATCH_SWITCH } from "./patch.ts";
 
-/** Every Vibe built-in tool: the names in Vibe 3.2.3's config schema `tools` table, plus
+/** Every Vibe built-in tool: the names in Vibe 3.2.5's config schema `tools` table, plus
  * the Core tools it omits there and the native `web_search` it provides. The patch (patch.ts)
  * keeps them from the model; each is also pinned to `never` in `VIBE_TOOLS`, so one that
  * slipped through is still refused. `web_search` alone is allowed in a research turn
@@ -51,7 +51,7 @@ export type VibeToolSetting = { permission: "always" | "never"; source?: "off" }
  * Vibe's own web search in a research turn. LearnHarness refuses every permission prompt, so
  * `ask` could never run it; the explicit `always` also outranks `[tools.web_search]` in the
  * user's config.toml, and `enable_connectors = false`, which would otherwise hide the tool.
- * Vibe 3.2.3 offers its native web fetch whenever its source resolves to `local` (the default
+ * Vibe 3.2.5 offers its native web fetch whenever its source resolves to `local` (the default
  * without connectors), whatever the permission says: only `source = "off"` removes it, and so
  * the clash with a bridged tool of that name (the researcher's `web_fetch`).
  */

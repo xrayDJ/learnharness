@@ -29,6 +29,8 @@ export interface ChatRecord {
 	messages: LhMessage[];
 	/** Session-local processed pictures; artifact records carry references only. */
 	imageSnapshots?: Record<string, ImageSnapshot>;
+	/** Mistral OCR analysis of the chat's images, keyed by the SHA-256 hex of the stored image bytes (the identity saveImageSnapshot uses). */
+	imageAnnotations?: Record<string, ImageAnnotation>;
 	/** The session's kind; an absent field reads as teach. */
 	kind?: ChatKind;
 	/** The session's plan tree, written by the native plan tools. */
@@ -331,6 +333,20 @@ export interface ImageSnapshot {
 	width: number;
 	height: number;
 }
+
+export interface ImageAnnotationSuccess {
+	ocrText: string;
+	description: string | null;
+	model: string;
+	annotatedAt: string;
+}
+
+export interface ImageAnnotationFailure {
+	error: string;
+	failedAt: string;
+}
+
+export type ImageAnnotation = ImageAnnotationSuccess | ImageAnnotationFailure;
 
 /** The show_image record payload. Its session-owned snapshot is never model-facing. */
 export interface ShowImageDetails {

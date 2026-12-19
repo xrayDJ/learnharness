@@ -13,6 +13,9 @@ import {
 import { CUSTOM_PROVIDER } from "../core/auth-keys.ts";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
+import { MISTRAL_VIBE_PROVIDER } from "./mistral-vibe/constants.ts";
+import { withVibeImageContext } from "./mistral-vibe/stream.ts";
+import { learnerImageId } from "./mistral-vibe/transcript.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
 import {
 	askUserQuestionTool,
@@ -28,7 +31,9 @@ import { healToolRecord, withArgumentHeal } from "./tools/heal.ts";
 import { sendToUserApplies, sendToUserTool } from "./tools/send-to-user.ts";
 import { makeNarrationGuard, narrationGuardApplies, SEND_TO_USER_DELIVERY_RULE } from "./narration-guard.ts";
 import { createReadTool, readTool } from "./tools/read.ts";
+import { createViewLearnerImageTool, VIEW_LEARNER_IMAGE_TOOL } from "./tools/view-learner-image.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
+import type { ImageAnnotation } from "../core/contracts/chat.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
 import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
@@ -69,6 +74,7 @@ export type AgentKind = "prober" | "teacher" | "practice";
 export const CONVERSATION_TOOL_NAMES = Object.freeze([
 	...QUESTION_TOOLS, ...TOGGLEABLE_TOOLS, "probe_done", "read", "ls", "find", "grep",
 	"plan_init", "list_sessions", "list_propositions", "problem", "conclude", sendToUserTool.name,
+	VIEW_LEARNER_IMAGE_TOOL,
 ] as const);
 
 // P2 (2026-09-19): segment discovery + override resolution live in ONE
@@ -163,6 +169,9 @@ export interface AgentBuildOptions {
 	 *  <chatId>.jsonl via providerEventObserver — the GLM-truncation /
 	 *  DeepSeek-id incident layer. Absent or env-off → no observer. */
 	chatId?: string;
+	/** The chat's OCR analysis by image hash, read by the Mistral Vibe
+	 *  transcript of this turn. */
+	imageAnnotations?: Readonly<Record<string, ImageAnnotation>>;
 }
 
 /**
@@ -316,6 +325,24 @@ function guardEmptyLengthStream(streamFn: StreamFunction): StreamFunction {
 	};
 }
 
+/** The distinct images the learner sent, in order of appearance, as
+ *  view_learner_image names them. Read off the model-facing projection —
+ *  the same one the transcript renders, where practice-thinking and
+ *  plugin-problem markers carry their images as user-message blocks. */
+function learnerImagesOf(messages: readonly AgentMessage[]): { id: string; data: string; mimeType: string }[] {
+	const images = new Map<string, { id: string; data: string; mimeType: string }>();
+	for (const message of toLlmMessages(messages)) {
+		if (message.role !== "user" && message.role !== "toolResult") continue;
+		if (typeof message.content === "string") continue;
+		for (const block of message.content) {
+			if (block.type !== "image") continue;
+			const id = learnerImageId(block.data);
+			if (!images.has(id)) images.set(id, { id, data: block.data, mimeType: block.mimeType });
+		}
+	}
+	return [...images.values()];
+}
+
 function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: AgentTool<any, any>[], nodeExists?: (nodeId: string) => boolean,
 	practice?: { gate: PracticeGate; graphNodes: PracticeToolContext["graphNodes"] }) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
@@ -338,6 +365,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			: tool),
 		...(sendToUserApplies(kind, engine.model, opts.tools !== undefined)
 			? [withArgumentHeal(sendToUserTool)]
+			: []),
+		...(engine.model.provider === MISTRAL_VIBE_PROVIDER && opts.tools === undefined
+			? [createViewLearnerImageTool(learnerImagesOf(opts.messages ?? []))]
 			: []),
 	];
 	const contributions = opts.tools === undefined && opts.chatId && opts.pluginContributions
@@ -366,7 +396,9 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 			tools: contributions ? [...builtinTools, ...contributions.tools, ...(questionLedger?.tools ?? []), ...problemTools] : builtinTools,
 			messages: opts.messages ?? [],
 		},
-		streamFn: guardEmptyLengthStream(engine.streamFn),
+		streamFn: guardEmptyLengthStream(engine.model.provider === MISTRAL_VIBE_PROVIDER
+			? withVibeImageContext(engine.streamFn, { imageAnnotations: opts.imageAnnotations, canViewEarlierImage: true })
+			: engine.streamFn),
 		...(providerEvents ? { onProviderStreamEvent: providerEvents } : {}),
 		// Both policies share the SDK hook: preserve delivered-prose tracking
 		// and exact plugin occurrence binding rather than overwriting either.
