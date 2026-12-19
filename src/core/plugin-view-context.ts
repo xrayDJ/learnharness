@@ -67,7 +67,7 @@ export function capturePluginSessionView(source: SessionViewSource): PluginSessi
   // A clone has the source's type; inferring it through structuredClone's
   // generic hits TypeScript's instantiation depth limit (TS2589).
   const copy = freeze(structuredClone(plain as unknown) as typeof plain);
-  return Object.freeze({ ...copy, input: Object.freeze({ ...copy.input, surfaceTarget }) }) as PluginSessionViewContext;
+  return Object.freeze({ ...copy, input: Object.freeze({ ...copy.input, surfaceTarget }) }) as unknown as PluginSessionViewContext;
 }
 /** Lazy for render-time disabled predicates; the chrome forces a fresh capture on click. */
 export function createPluginSessionActionContext(base: Omit<Extract<PluginActionContext, { surface: "session"; placement: "top-bar" }>, "view">,

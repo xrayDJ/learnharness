@@ -118,6 +118,11 @@ export function parseMistralOcrSettingsBody(body: unknown): SettingsBodyResult<{
 	return parseClaudeCodeSettingsBody(body);
 }
 
+/** antigravity: explicit app-wide opt-in. Empty section resets to off. */
+export function parseAntigravitySettingsBody(body: unknown): SettingsBodyResult<{ enabled?: boolean }> {
+	return parseClaudeCodeSettingsBody(body);
+}
+
 /** agent.models: only the six known background roles; each override's
  *  fields mirror ChatSettings (model pair + independent thinkingLevel). */
 function parseRoleOverride(value: unknown, role: string): { ok: true; override: RoleModelOverride } | { ok: false; error: string } {
@@ -193,10 +198,9 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
 	if (tools.map) {
 		// Unknown tool keys are rejected at WRITE time (user decision
 		// 2026-09-19): the delta is inert while unread, but once the bridge
-		// honors it a persisted bogus key would drift. The writable set is
-		// the job tools + the quizzing-mechanics switch (explain, owner
-		// 2026-09-27). The read-side sanitizer stays lenient for
-		// forward-compat.
+		// honors it a persisted bogus key would drift. Accept the job tool,
+		// quizzing-mechanics and session-query switches. The read-side
+		// sanitizer stays lenient for forward compatibility.
 		const supported = WRITABLE_TOOL_KEYS as readonly string[];
 		for (const key of Object.keys(tools.map)) {
 			if (!supported.includes(key)) {
@@ -551,6 +555,7 @@ export const SETTINGS_SECTIONS = {
 	claudeCode: parseClaudeCodeSettingsBody,
 	mistralVibe: parseMistralVibeSettingsBody,
 	mistralOcr: parseMistralOcrSettingsBody,
+	antigravity: parseAntigravitySettingsBody,
 } as const;
 
 export type SettingsSectionName = keyof typeof SETTINGS_SECTIONS;

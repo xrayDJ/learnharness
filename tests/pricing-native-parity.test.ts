@@ -1,8 +1,13 @@
 /** Catalog/calculator parity replaces the old generated-table drift test. */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { calculateCost, type Usage } from "@earendil-works/pi-ai";
-import { piModels } from "../src/agent/models.ts";
+import { piEngineForSpec, piModels } from "../src/agent/models.ts";
+import { modelFromAntigravityOffer, setAntigravityModels } from "../src/agent/antigravity/catalog.ts";
+import { isSubscriptionModel } from "../src/core/prices.ts";
 import { callCost, jobCost } from "../src/server/pricing.ts";
 import { accumulateJobUsage, piUsageToStep } from "../src/core/contracts/jobs.ts";
 import { isExternalCliProvider } from "../src/core/external-cli.ts";
@@ -19,10 +24,53 @@ test("API catalog models price through Pi at every tier boundary; native CLI sta
 			const usage = nativeUsage(input);
 			const call = Object.freeze(saved(usage));
 			const before = structuredClone(call);
-			const expected = isExternalCliProvider(model.provider) ? null : calculateCost(model, usage).total;
+			const expected = (isExternalCliProvider(model.provider) || model.provider === "antigravity") ? null : calculateCost(model, usage).total;
 			assert.equal(callCost(call, `${model.provider}:${model.id}`), expected, `${model.provider}:${model.id} input=${input}`);
 			assert.deepEqual(call, before);
 		}
+	}
+});
+
+test("a dynamically offered Antigravity model's zero rate placeholder is neither a $0 estimate nor subscription classification", () => {
+	const model = modelFromAntigravityOffer({ id: "fixture-offer", name: "Fixture Offer" });
+	const id = `${model.provider}:${model.id}`;
+	setAntigravityModels([model]);
+	try {
+		assert.equal(piModels().getModel(model.provider, model.id), undefined);
+		assert.equal(piEngineForSpec({ provider: model.provider, id: model.id }).model, model);
+		assert.equal(calculateCost(model, nativeUsage(1_000)).total, 0);
+		assert.equal(callCost(saved(nativeUsage(1_000)), id), null);
+		assert.equal(isSubscriptionModel(id), false);
+		const usage = accumulateJobUsage(undefined, id, piUsageToStep(nativeUsage(1_000)));
+		assert.equal(jobCost({ usage }), null);
+	} finally {
+		setAntigravityModels([]);
+	}
+});
+
+test("a cached Mistral Vibe model's zero rate placeholder is neither a $0 estimate nor subscription classification", () => {
+	const previous = process.env.VIBE_HOME;
+	const dir = mkdtempSync(join(tmpdir(), "lh-vibe-pricing-"));
+	try {
+		const home = join(dir, "vibe-home");
+		mkdirSync(home);
+		writeFileSync(join(home, "model_catalog_cache.json"), JSON.stringify({ key: { stored_at_timestamp: Math.floor(Date.now() / 1000), payload: { models: [{
+			id: "fixture-vibe", label: "Fixture Vibe", provider: null, max_context_length: 131_072,
+			parameters: { reasoning: ["none", "high"] },
+			capabilities: { completion_chat: true, function_calling: true, vision: true },
+		}] } } }));
+		process.env.VIBE_HOME = home;
+		const model = piModels().getModel("mistral-vibe", "fixture-vibe");
+		assert.ok(model);
+		const id = `${model.provider}:${model.id}`;
+		assert.equal(calculateCost(model, nativeUsage(1_000)).total, 0);
+		assert.equal(callCost(saved(nativeUsage(1_000)), id), null);
+		assert.equal(isSubscriptionModel(id), false);
+		const usage = accumulateJobUsage(undefined, id, piUsageToStep(nativeUsage(1_000)));
+		assert.equal(jobCost({ usage }), null);
+	} finally {
+		if (previous === undefined) delete process.env.VIBE_HOME; else process.env.VIBE_HOME = previous;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

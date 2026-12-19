@@ -59,6 +59,8 @@ import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { mistralVibeAvailable } from "./mistral-vibe-config.ts";
 import { MISTRAL_VIBE_PROVIDER } from "../agent/mistral-vibe/constants.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
+import { antigravityAvailable } from "./antigravity-config.ts";
+import { ANTIGRAVITY_PROVIDER } from "../agent/antigravity/constants.ts";
 import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
 
 // Shared HMR-stable provenance lets external CLIs exclude file-only injections
@@ -200,10 +202,12 @@ export function keyValue(id: string): string | undefined {
  * no key at all: nothing to gate, present by definition. */
 export function providerKeyPresent(provider: string): boolean {
 	if (provider === CUSTOM_PROVIDER.id) return customProviderAvailable();
-	// Explicit opt-in + installation only, never authentication readiness.
-	// Consulted at admission, not inside already-running agent loops.
+	// Native CLI availability is checked at admission, not in running loops.
+	// Claude Code uses installation/opt-in; Antigravity also requires a
+	// discovered model list. Neither constitutes a quota/billing verdict.
 	if (provider === CLAUDE_CODE_PROVIDER) return claudeCodeAvailable();
 	if (provider === MISTRAL_VIBE_PROVIDER) return mistralVibeAvailable();
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityAvailable();
 	if (isSubscriptionProvider(provider)) return subscriptionConnected(provider);
 	const info = AUTH_PROVIDER_KEYS.find((p) => p.id === provider);
 	return !info || keyValue(info.envVar) !== undefined || (info.legacyEnvVar !== undefined && keyValue(info.legacyEnvVar) !== undefined);

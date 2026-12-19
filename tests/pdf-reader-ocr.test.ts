@@ -113,6 +113,26 @@ describe("pdf-reader × Mistral OCR", () => {
 		assert.match(seen[2]!, /OCR-ONLY page 2 content/);
 	});
 
+	it("searches the OCR text through the shared tool path and counts the hit as consultation", async () => {
+		const calls: { bytes: number; pageCount?: number }[] = [];
+		mistralOcrOverride.current = fakeOcr(calls);
+		const seen: string[] = [];
+		const engine = captureEngine(
+			[
+				fauxAssistantMessage([fauxToolCall("pdf_search", { query: "OCR-ONLY", literal: true }, { id: "s1" })], { stopReason: "toolUse" }),
+				fauxAssistantMessage([fauxText("The OCR-only text is on page 2 (p. 2).")]),
+			],
+			seen,
+		);
+		const result = await runPdfReaderAgent({ path: source, question: "where is the OCR-only text?" }, { engine });
+		assert.equal(calls.length, 1, "the search reads the one OCR layer, not a second call");
+		// Every page's OCR text carries the marker; the pdfjs layer has none of it.
+		// (seen holds JSON, so the hit's line break is an escaped \n.)
+		assert.match(seen[1]!, /=== Page 2, line 1 ===\\n>>> OCR-ONLY page 2 content/);
+		assert.equal((seen[1]!.match(/OCR-ONLY page \d content/g) ?? []).length, 3);
+		assert.deepEqual(result.pagesConsulted, [1, 2, 3]);
+	});
+
 	it("falls back to pdfjs text when OCR fails, and says why", async () => {
 		mistralOcrOverride.current = {
 			async ocrPdf() {

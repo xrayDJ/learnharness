@@ -68,12 +68,12 @@ export interface SttRuntimeResolution {
 
 /** `<dirname(dataDir)>/runtimes/transcribe/0.5.2` — the installed prefix. */
 export function runtimePrefix(dataDir: string): string {
-	return path.join(path.dirname(path.resolve(dataDir)), "runtimes", "transcribe", "0.5.2");
+	return path.join(/* turbopackIgnore: true */ path.dirname(path.resolve(dataDir)), "runtimes", "transcribe", "0.5.2");
 }
 
 /** `<dirname(dataDir)>/models` — where the user drops GGUFs (nothing downloads them). */
 export function modelsDir(dataDir: string): string {
-	return path.join(path.dirname(path.resolve(dataDir)), "models");
+	return path.join(/* turbopackIgnore: true */ path.dirname(path.resolve(dataDir)), "models");
 }
 
 /** The binding entry inside a prefix. */
