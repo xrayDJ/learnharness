@@ -318,3 +318,16 @@ test("model fixtures carry catalog capabilities", () => {
 function VISION_USAGE(): AssistantMessage["usage"] {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
+
+test("a revoked dispatch aborts the turn before vibe-acp is launched", async () => {
+	const runs: Run[] = [];
+	const streamFn = createMistralVibeStreamFunction(fakeRunner([{ say: "ok" }], undefined, runs));
+	let current = true;
+	const check = () => { if (!current) throw new DOMException("Registration revoked", "AbortError"); };
+	// Revoked on the next host turn: after the entry check, before the launch.
+	const { message } = await collect(streamFn(VISION, context([HI]), { assertDispatch: () => { check(); queueMicrotask(() => { current = false; }); } }));
+	assert.equal(message.stopReason, "aborted");
+	const revokedAtEntry = await collect(streamFn(VISION, context([HI]), { assertDispatch: check }));
+	assert.equal(revokedAtEntry.message.stopReason, "aborted");
+	assert.equal(runs.length, 0, "vibe-acp must not be launched after revocation");
+});

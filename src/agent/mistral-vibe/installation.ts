@@ -48,6 +48,7 @@ export async function resolveVibeInstallation(
 	findBinaries: FindVibeBinaries = getVibeBinaryCandidates,
 	readVersion: ReadVibeVersion = readVibeVersion,
 	signal?: AbortSignal,
+	assertDispatch?: () => void,
 ): Promise<VibeInstallationResolution> {
 	const found = findBinaries();
 	const candidates = typeof found === "string" ? [found] : found ?? [];
@@ -58,6 +59,8 @@ export async function resolveVibeInstallation(
 		if (signal?.aborted) break;
 		if (!binary || seen.has(binary)) continue;
 		seen.add(binary);
+		// Check each candidate, including fallback after an asynchronous probe.
+		assertDispatch?.();
 		let output: string;
 		try {
 			output = await readVersion(binary);

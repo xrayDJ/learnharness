@@ -221,3 +221,26 @@ describe("turn-start image analysis", () => {
 		assert.match(h.logs[0]!, /disk full/);
 	});
 });
+
+describe("turn-start image analysis under a session authority", () => {
+	it("hands the session signal to OCR and stores nothing once the authority has lapsed", async () => {
+		const h = harness();
+		const controller = new AbortController();
+		let current = true;
+		h.analysis.startForChat(CHAT_ID, [userMessage([PNG, JPEG])], { current: () => current, signal: controller.signal });
+		assert.equal(h.ocrCalls.length, 2);
+		assert.equal(h.ocrCalls[0]!.options?.signal, controller.signal, "OCR runs under the session signal");
+		current = false;
+		h.ocrCalls[0]!.resolve({ ocrText: "a parabola over its axes", description: null, model: "mistral-ocr-latest" });
+		await settle();
+		assert.equal(h.saves.length, 0, "a replaced binding owns no late save");
+		current = true;
+		controller.abort();
+		h.ocrCalls[1]!.reject(new DOMException("Request was aborted", "AbortError"));
+		await settle();
+		assert.equal(h.saves.length, 0, "an aborted session stores no failure entry");
+		assert.equal(h.record.imageAnnotations, undefined);
+		assert.deepEqual(h.announced, []);
+		assert.deepEqual(h.logs, []);
+	});
+});

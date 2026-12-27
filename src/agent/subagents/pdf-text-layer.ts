@@ -26,6 +26,8 @@ export interface PdfTextLayerOptions {
 	mistral: boolean;
 	signal?: AbortSignal;
 	onActivity?: (line: string) => void;
+	/** The job's dispatch authority: a revoked job dispatches no new OCR or Docling work. */
+	assertCurrent?: () => void;
 }
 
 function reason(error: unknown): string {
@@ -33,7 +35,7 @@ function reason(error: unknown): string {
 }
 
 export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOptions): Promise<PdfTextLayer | null> {
-	const { signal, onActivity } = options;
+	const { signal, onActivity, assertCurrent } = options;
 	const useOcr = options.mistral && mistralOcrEnabled();
 	const useDocling = doclingEnabled();
 	if (!useOcr && !useDocling) return null;
@@ -52,6 +54,7 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 	if (useOcr) {
 		try {
 			onActivity?.("ocr: reading the whole document (Mistral)");
+			assertCurrent?.();
 			const result = await getMistralOcr().ocrPdf(bytes, { pageCount, signal });
 			onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}`);
 			return {
@@ -62,6 +65,7 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 			};
 		} catch (error) {
 			signal?.throwIfAborted();
+			assertCurrent?.();
 			onActivity?.(useDocling ? `ocr: Mistral unavailable (${reason(error)})` : `ocr: unavailable — using pdfjs text (${reason(error)})`);
 		}
 	}
@@ -69,6 +73,7 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 	if (useDocling) {
 		try {
 			onActivity?.("ocr: reading the whole document (Docling)");
+			assertCurrent?.();
 			const result = await getDocling().convertPdf(bytes, { pageCount, signal });
 			onActivity?.(`ocr: ${result.pagesProcessed} page(s) via ${result.model}${result.cached ? " (saved copy)" : ""}${builtinPagesNote(result.builtinPages)}`);
 			return {
@@ -80,6 +85,7 @@ export async function readPdfTextLayer(pdfPath: string, options: PdfTextLayerOpt
 			};
 		} catch (error) {
 			signal?.throwIfAborted();
+			assertCurrent?.();
 			onActivity?.(`ocr: Docling unavailable, using pdfjs text (${reason(error)})`);
 		}
 	}

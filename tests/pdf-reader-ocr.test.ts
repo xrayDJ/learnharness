@@ -181,4 +181,26 @@ describe("pdf-reader × Mistral OCR", () => {
 		assert.match(seen[1]!, /Calculus/, "pdfjs text");
 		assert.deepEqual(result.pagesRead, [1]);
 	});
+
+	it("a revoked dispatch stops the read before any OCR request", async () => {
+		const calls: { bytes: number; pageCount?: number }[] = [];
+		mistralOcrOverride.current = fakeOcr(calls);
+		const seen: string[] = [];
+		const engine = { ...captureEngine([fauxAssistantMessage([fauxText("unused")])], seen), assertDispatch: () => { throw new DOMException("Registration revoked", "AbortError"); } };
+		await assert.rejects(runPdfReaderAgent({ path: source, question: "calculus?" }, { engine }), (error: unknown) => error instanceof DOMException && error.name === "AbortError");
+		assert.equal(calls.length, 0, "no OCR request after revocation");
+	});
+
+	it("a revocation while the document is read for OCR stops before the OCR request", async () => {
+		const calls: { bytes: number; pageCount?: number }[] = [];
+		mistralOcrOverride.current = fakeOcr(calls);
+		const seen: string[] = [];
+		const activity: string[] = [];
+		let revoked = false;
+		const engine = { ...captureEngine([fauxAssistantMessage([fauxText("unused")])], seen), assertDispatch: () => { if (revoked) throw new DOMException("Registration revoked", "AbortError"); } };
+		await assert.rejects(
+			runPdfReaderAgent({ path: source, question: "calculus?" }, { engine, onActivity: (line) => { activity.push(line); if (line === "ocr: reading the whole document (Mistral)") revoked = true; } }),
+			(error: unknown) => error instanceof DOMException && error.name === "AbortError");
+		assert.equal(calls.length, 0, "no OCR request after revocation");
+	});
 });

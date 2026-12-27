@@ -12,6 +12,7 @@ import { closeLiveAcpSession, commitLiveAcpSession, type RunAcpBinary } from "..
 import { providerEventObserver, type ProviderEventObserver } from "../provider-events.ts";
 import { backgroundCaptureStream, createBackgroundCapture, type BackgroundCapture } from "../background-capture.ts";
 import { acquireNativeWorkerRequest, createWorkerRequestScope } from "../worker-request-admission.ts";
+import { guardSavedWorkStream, savedWorkAvailable, savedWorkRevoked } from "../saved-work-consumption.ts";
 import type { PdfResult, PdfToolInput } from "../../core/contracts.ts";
 import { getHeadless, type HeadlessApi } from "./headless.ts";
 import { findInPages, mathDensity, parsePageSpec, pdfExtract, pdfInfo, pdfPageCount, pdfProbe, pdfSearch, type PdfSearchHit } from "./pdf-ops.ts";
@@ -227,8 +228,9 @@ export async function runPdfReaderAgent(
 	const reasoning = engine.level;
 	const sessionId = randomUUID();
 	const capture = createBackgroundCapture({ role: "pdfReader", runId: sessionId, sourceId: opts.chatId });
-	const requests = createWorkerRequestScope(engine.streamFn, opts.abortSignal);
-	const streamEngine = { ...engine, streamFn: backgroundCaptureStream(requests.streamFn, capture) };
+	const assertCurrent = engine.assertDispatch;
+	const requests = createWorkerRequestScope(engine.streamFn, opts.abortSignal, assertCurrent);
+	const streamEngine = { ...engine, streamFn: guardSavedWorkStream(backgroundCaptureStream(requests.streamFn, capture, assertCurrent), assertCurrent) };
 	const prompt = [
 		`PDF path: ${pdfPath}`,
 		`Question (what the teacher needs from this document): ${input.question || "(no question — give a structural overview)"}`,
@@ -242,10 +244,12 @@ export async function runPdfReaderAgent(
 	// fallback when neither is available or both fail, so a blip degrades to
 	// the plain text layer instead of killing the read. pdf_render keeps the
 	// vision path untouched.
+	assertCurrent?.();
 	const ocr: PdfTextLayer | null = await readPdfTextLayer(pdfPath, {
 		mistral: opts.mistralOcr ?? true,
 		signal: opts.abortSignal,
 		onActivity: opts.onActivity,
+		assertCurrent,
 	});
 
 	let messages: Message[] = [{ role: "user", content: prompt, timestamp: Date.now() }];
@@ -270,15 +274,19 @@ export async function runPdfReaderAgent(
 		]
 		: [{ type: "text" as const, text: `Page ${page}: ${image.message}` }]);
 	const executeTool = async (name: string, args: Record<string, unknown>): Promise<ToolOutcome> => {
+		assertCurrent?.();
 		switch (name) {
 			case "pdf_info": {
 				opts.onActivity?.("pdf_info: triaging");
+				assertCurrent?.();
 				return { kind: "text", text: await pdfInfoText(pdfPath, ocr) };
 			}
 			case "pdf_extract": {
 				const spec = String(args.pages ?? "all");
 				opts.onActivity?.(`pdf_extract: ${spec}`);
+				assertCurrent?.();
 				const text = await pdfExtractText(pdfPath, spec, ocr);
+				assertCurrent?.();
 				for (const page of specNumbers(spec, Infinity)) {
 					consulted.add(page);
 					read.add(page);
@@ -291,9 +299,11 @@ export async function runPdfReaderAgent(
 				const literal = Boolean(args.literal);
 				opts.onActivity?.(`pdf_search: "${query}"`);
 				// Search-hit context lines count as consultation, not reading.
+				assertCurrent?.();
 				const hits = ocr
 					? findInPages(ocr.pages, query, { contextLines, literal })
 					: (await pdfSearch(pdfPath, query, { contextLines, literal })).hits;
+				assertCurrent?.();
 				for (const h of hits) consulted.add(h.page);
 				const cap = hits.slice(0, 40);
 				const text = cap.length === 0
@@ -312,12 +322,15 @@ export async function runPdfReaderAgent(
 				// Bound the canvas before allocation; processImage enforces the
 				// model's individual width, height and byte constraints afterward.
 				const fitLongSide = Number.isFinite(rawFit) && rawFit > 0 ? Math.min(2048, rawFit) : 2000;
+				assertCurrent?.();
 				const pages = await headless.renderPdfPages(pdfPath, wanted, { dpi, fitLongSide });
+				assertCurrent?.();
 				if (pages.length === 0) return { kind: "text", text: "ERROR: no pages rendered (spec matched nothing?)" };
 				const images: RenderedPage[] = [];
 				for (const p of pages) {
 					const image = await processImage(p.png, "image/png", { resizeOptions: resize });
 					opts.abortSignal?.throwIfAborted();
+					assertCurrent?.();
 					images.push({ page: p.page, image });
 					if (image.ok) {
 						consulted.add(p.page);
@@ -332,13 +345,19 @@ export async function runPdfReaderAgent(
 
 	try {
 		if (engine.model.provider === ANTIGRAVITY_PROVIDER) {
-			opts.abortSignal?.throwIfAborted();
+			const assertNativeCurrent = () => {
+				opts.abortSignal?.throwIfAborted();
+				engine.acpAuthoritySignal?.throwIfAborted();
+				assertCurrent?.();
+			};
+			assertNativeCurrent();
 			const acpSessionKey = `pdf-reader:${sessionId}`;
 			const labels = { pdf_info: "PDF Info", pdf_extract: "PDF Extract", pdf_search: "PDF Search", pdf_render: "PDF Render" };
 			const agentTools: AgentTool<any, any>[] = Object.entries(labels).map(([name, label]) => ({
 				...tools[name]!, label,
 				execute: async (_id, args: Record<string, unknown>) => {
 					const outcome = await executeTool(name, args ?? {});
+					assertCurrent?.();
 					if (outcome.kind === "text") return { content: [{ type: "text", text: outcome.text }], details: null, isError: outcome.text.startsWith("ERROR:") };
 					return {
 						content: [
@@ -364,6 +383,7 @@ export async function runPdfReaderAgent(
 				...(opts.chatId ? { onProviderStreamEvent: providerEventObserver(opts.chatId, "job:pdfReader") } : {}),
 				prepareRequest: (request) => {
 					opts.abortSignal?.throwIfAborted();
+					assertCurrent?.();
 					capture?.begin(request.model, request.context, request.thinkingLevel);
 				},
 				finishTurn: () => {
@@ -372,6 +392,7 @@ export async function runPdfReaderAgent(
 				},
 			}, {
 				chatId: acpSessionKey,
+				authority: assertCurrent ? { assertCurrent, signal: engine.acpAuthoritySignal } : undefined,
 				acquireRequest: acquireNativeWorkerRequest,
 				onUsage: (usage) => opts.onUsage?.(usage),
 				runAcp: opts.runAcp,
@@ -394,7 +415,8 @@ export async function runPdfReaderAgent(
 			});
 			try {
 				await agent.continue();
-				if (aborted || opts.abortSignal?.aborted) {
+				assertNativeCurrent();
+				if (aborted) {
 					const err = new Error("aborted");
 					err.name = "AbortError";
 					throw err;
@@ -408,7 +430,8 @@ export async function runPdfReaderAgent(
 						content: UNREAD_FINISH_MESSAGE,
 						timestamp: Date.now(),
 					});
-					if (aborted || opts.abortSignal?.aborted) {
+					assertNativeCurrent();
+					if (aborted) {
 						const err = new Error("aborted");
 						err.name = "AbortError";
 						throw err;
@@ -434,6 +457,7 @@ export async function runPdfReaderAgent(
 			} finally {
 				opts.abortSignal?.removeEventListener("abort", onAbort);
 				await closeLiveAcpSession(acpSessionKey);
+				assertNativeCurrent();
 			}
 		}
 
@@ -451,6 +475,7 @@ export async function runPdfReaderAgent(
 			);
 			// Money channel: each iteration is one model call.
 			opts.onUsage?.(result.usage);
+			assertCurrent?.();
 			messages = [...messages, result];
 
 			const toolCalls = result.content.filter(
@@ -485,6 +510,7 @@ export async function runPdfReaderAgent(
 			for (const call of toolCalls) {
 				try {
 					const outcome = await executeTool(call.name, (call.arguments ?? {}) as Record<string, unknown>);
+					assertCurrent?.();
 					if (outcome.kind === "text") toolResults.push(toolText(call.id, call.name, outcome.text));
 					else {
 						renderedImages = [...(renderedImages ?? []), ...outcome.images];
@@ -492,11 +518,13 @@ export async function runPdfReaderAgent(
 							`Rendered ${outcome.images.length} page(s) at ${outcome.dpi} DPI — processed images or explicit omission notes follow below. Read the images carefully (equations, diagrams, layout).`));
 					}
 				} catch (err) {
+					assertCurrent?.();
 					const msg = err instanceof Error ? err.message : String(err);
 					toolResults.push(toolText(call.id, call.name, `ERROR: ${msg}`));
 				}
 			}
 
+			assertCurrent?.();
 			for (const result of toolResults) capture?.toolResult(result);
 			messages = [...messages, ...toolResults];
 			if (renderedImages) {
@@ -518,11 +546,12 @@ export async function runPdfReaderAgent(
 		}
 	} catch (err) {
 		captureError = err;
+		assertCurrent?.();
 		const msg = err instanceof Error ? err.message : String(err);
 		return { path: pdfPath, question: input.question, brief: `PDF failed: the reader crashed — ${msg}`, pagesRead: [...read].sort((a, b) => a - b), pagesConsulted: [...consulted].sort((a, b) => a - b) };
 	} finally {
 		requests.close();
-		capture?.finish(captureError);
+		capture?.finish(savedWorkAvailable(assertCurrent) ? captureError : savedWorkRevoked());
 	}
 
 	// Iteration limit: deliver whatever was honestly consulted (never invention).
@@ -601,6 +630,7 @@ async function streamOnce(
 		onProviderStreamEvent: onProviderStreamEvent as never,
 	} as never);
 	for await (const event of stream) {
+		engine.assertDispatch?.();
 		if (event.type === "done") { capture?.reply(event.message); return event.message; }
 		if (event.type === "error") {
 			capture?.reply(event.error);

@@ -30,8 +30,11 @@ export type ImageAnalysisDeps = {
 	log?: (message: string) => void;
 };
 
+/** The turn's session authority: a plugin binding that may be revoked or replaced, and its signal. */
+export type SessionAuthority = { current?: () => boolean; signal?: AbortSignal };
+
 export type ImageAnalysis = {
-	startForChat(chatId: string, messages: readonly AgentMessage[]): void;
+	startForChat(chatId: string, messages: readonly AgentMessage[], authority?: SessionAuthority): void;
 };
 
 type Candidate = { data: string; mimeType: "image/png" | "image/jpeg" };
@@ -83,10 +86,14 @@ export function createImageAnalysis(deps: ImageAnalysisDeps): ImageAnalysis {
 		}
 	};
 
-	const analyze = async (chatId: string, imageId: string, image: Candidate) => {
+	/** Work captured under a session authority that has since lapsed owns no late save. */
+	const authorityCurrent = (authority: SessionAuthority | undefined) =>
+		authority?.signal?.aborted !== true && (authority?.current === undefined || authority.current());
+
+	const analyze = async (chatId: string, imageId: string, image: Candidate, authority?: SessionAuthority) => {
 		let annotation: ImageAnnotation;
 		try {
-			const result = await deps.ocr.ocrImage(Buffer.from(image.data, "base64"), image.mimeType);
+			const result = await deps.ocr.ocrImage(Buffer.from(image.data, "base64"), image.mimeType, { signal: authority?.signal });
 			annotation = {
 				ocrText: result.ocrText,
 				description: result.description,
@@ -96,10 +103,11 @@ export function createImageAnalysis(deps: ImageAnalysisDeps): ImageAnalysis {
 		} catch (err) {
 			annotation = { error: errorText(err), failedAt: stamp() };
 		}
+		if (!authorityCurrent(authority)) return;
 		save(chatId, imageId, annotation);
 	};
 
-	const start = (chatId: string, imageId: string, image: Candidate) => {
+	const start = (chatId: string, imageId: string, image: Candidate, authority?: SessionAuthority) => {
 		let active = running.get(chatId);
 		if (!active) {
 			active = new Set<string>();
@@ -108,7 +116,7 @@ export function createImageAnalysis(deps: ImageAnalysisDeps): ImageAnalysis {
 		active.add(imageId);
 		void (async () => {
 			try {
-				await analyze(chatId, imageId, image);
+				await analyze(chatId, imageId, image, authority);
 			} catch (err) {
 				log(`[chat ${chatId}] image analysis failed: ${errorText(err)}`);
 			} finally {
@@ -119,7 +127,7 @@ export function createImageAnalysis(deps: ImageAnalysisDeps): ImageAnalysis {
 	};
 
 	return {
-		startForChat(chatId, messages) {
+		startForChat(chatId, messages, authority) {
 			try {
 				if (!deps.allowed()) return;
 				const record = deps.chatStore.getChat(chatId);
@@ -128,7 +136,7 @@ export function createImageAnalysis(deps: ImageAnalysisDeps): ImageAnalysis {
 				for (const [imageId, image] of candidatesOf(messages)) {
 					if (annotations[imageId]) continue;
 					if (running.get(chatId)?.has(imageId)) continue;
-					start(chatId, imageId, image);
+					start(chatId, imageId, image, authority);
 				}
 			} catch (err) {
 				log(`[chat ${chatId}] image analysis could not start: ${errorText(err)}`);

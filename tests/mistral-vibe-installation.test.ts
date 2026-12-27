@@ -96,3 +96,21 @@ test("the launcher refuses outdated or unverifiable installs, returns null when 
 	assert.deepEqual(spawned, [["/bin/vibe-acp", [], "/tmp"]]);
 	assert.equal(acpBinaryFor("C:\\tools\\vibe.exe", "win32"), "C:\\tools\\vibe-acp.exe");
 });
+
+test("a revoked dispatch stops discovery before the next probe and never spawns vibe-acp", async () => {
+	const spawned: unknown[] = [];
+	const spawnProcess = (() => { spawned.push("spawned"); return {}; }) as never;
+	const options = { cwd: "/tmp", env: {} as NodeJS.ProcessEnv };
+	let current = true;
+	const assertDispatch = () => { if (!current) throw new DOMException("Registration revoked", "AbortError"); };
+	const probed: string[] = [];
+	await assert.rejects(
+		async () => createVibeLauncher({ findBinary: () => ["/a", "/b"], readVersion: async (binary) => { probed.push(binary); current = false; throw new Error("unverifiable"); }, acpExists: () => true, spawnProcess })({ ...options, assertDispatch }),
+		(error) => error instanceof DOMException && error.name === "AbortError");
+	assert.deepEqual(probed, ["/a"], "the next candidate is not probed after revocation");
+	current = true;
+	await assert.rejects(
+		async () => createVibeLauncher({ findBinary: () => ["/bin/vibe"], readVersion: async () => { current = false; return "vibe 3.2.5"; }, acpExists: () => true, spawnProcess })({ ...options, assertDispatch }),
+		(error) => error instanceof DOMException && error.name === "AbortError");
+	assert.deepEqual(spawned, []);
+});

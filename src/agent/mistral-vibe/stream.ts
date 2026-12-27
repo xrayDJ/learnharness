@@ -29,6 +29,7 @@ import { createVibeToolBridge, type PendingToolCall, type VibeToolBridge } from 
 import { toVibeInput, type AcpPromptBlock, type VibeImageContext } from "./transcript.ts";
 import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE } from "./patch.ts";
 import { createVibeTurnDir, removeVibeTurnDir, type VibeTurnDir } from "./turn-dir.ts";
+import { savedWorkAvailable } from "../saved-work-consumption.ts";
 
 const ABORT_MESSAGE = "Request was aborted";
 const START_FAILED_MESSAGE = "vibe-acp failed to start";
@@ -458,13 +459,14 @@ async function startProcess(
 	turn: VibeTurn,
 	model: Model<Api>,
 	context: TranscriptContext,
-	options: SimpleStreamOptions | undefined,
+	options: VibeStreamOptions | undefined,
 	owner: symbol,
 	configuration: unknown,
 	thinking: string | undefined,
 	imageContext: VibeImageContext | undefined,
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
+	options?.assertDispatch?.();
 	const input = toVibeInput(context.messages, model.input.includes("image"), imageContext);
 	// A research turn carries LearnHarness's web search, which needs a search API key: there Vibe's
 	// own `web_search` stands in for it, so the model gets one working search tool.
@@ -495,7 +497,8 @@ async function startProcess(
 	let child: ChildProcessWithoutNullStreams | null;
 	try {
 		const env = toVibeEnv({ mcpServersEnv: bridge.mcpServersEnv, bridgePermissionNames: bridge.permissionNames, nativeWebSearch: research, patchDir, promptFile: turnDir.promptFile, sessionId: options?.sessionId });
-		child = await runVibe({ cwd: turnDir.cwd, env, signal: options?.signal });
+		options?.assertDispatch?.();
+		child = await runVibe({ cwd: turnDir.cwd, env, signal: options?.signal, ...(options?.assertDispatch ? { assertDispatch: options.assertDispatch } : {}) });
 	} catch (error) {
 		await release();
 		throw error;
@@ -516,11 +519,16 @@ export function patchRefusalMessage(stderr: string): string {
 	return `Mistral Vibe could not be prepared for LearnHarness${reason ? `: ${reason}` : ""}.`;
 }
 
+export interface VibeStreamOptions extends SimpleStreamOptions {
+	/** Host-only authority for new work; not part of CLI configuration/identity. */
+	assertDispatch?: () => void;
+}
+
 /** The Vibe stream function, plus the conversation's image context for this turn. */
 export type VibeStreamFunction = (
 	model: Model<Api>,
 	context: TranscriptContext,
-	options?: SimpleStreamOptions,
+	options?: VibeStreamOptions,
 	imageContext?: VibeImageContext,
 ) => AssistantMessageEventStream;
 
@@ -532,11 +540,14 @@ export function createMistralVibeStreamFunction(runVibe: RunVibe): VibeStreamFun
 		const thinking = toVibeThinking(model, options?.reasoning);
 		// An existing session must not keep a stale prompt, tool set, model or level.
 		const configuration = { request: configurationForReuse(model, context, thinking ?? "default") };
+		if (!savedWorkAvailable(options?.assertDispatch)) { turn.fail(ABORT_MESSAGE, "aborted"); return stream; }
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
 		startProcess(runVibe, turn, model, context, options, owner, configuration, thinking, imageContext).catch((error: unknown) => {
-			console.error("vibe-acp turn failed:", error);
-			turn.fail(options?.signal?.aborted ? ABORT_MESSAGE : error instanceof VibeLaunchError ? error.message : START_FAILED_MESSAGE, options?.signal?.aborted ? "aborted" : "error");
+			const revoked = !savedWorkAvailable(options?.assertDispatch) || (options?.assertDispatch && error instanceof Error && error.name === "AbortError");
+			if (!revoked) console.error("vibe-acp turn failed:", error);
+			const aborted = revoked || options?.signal?.aborted;
+			turn.fail(aborted ? ABORT_MESSAGE : error instanceof VibeLaunchError ? error.message : START_FAILED_MESSAGE, aborted ? "aborted" : "error");
 		});
 		return stream;
 	};

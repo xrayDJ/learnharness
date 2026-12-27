@@ -97,13 +97,13 @@ function textSource(entry: DoclingText | undefined): string | null {
 	return "built-in extraction; Docling was unavailable";
 }
 
-export function createPdfReadTools(dir: string, options: { signal?: AbortSignal } = {}): Record<string, AgentTool<any>> {
+export function createPdfReadTools(dir: string, assertCurrent?: () => void, options: { signal?: AbortSignal } = {}): Record<string, AgentTool<any>> {
 	/** Docling's text per downloaded file, keyed by its scoped path. */
 	const docling = new Map<string, DoclingText>();
 	const startDocling = (filePath: string) => {
 		if (!doclingEnabled()) return;
 		docling.set(filePath, { state: "converting" });
-		void readPdfTextLayer(filePath, { mistral: false, signal: options.signal }).then(
+		void readPdfTextLayer(filePath, { mistral: false, signal: options.signal, assertCurrent }).then(
 			(layer) => docling.set(filePath, layer ? { state: "ready", layer } : { state: "unavailable" }),
 			() => docling.set(filePath, { state: "unavailable" }),
 		);
@@ -143,6 +143,7 @@ export function createPdfReadTools(dir: string, options: { signal?: AbortSignal 
 					return `web_fetch_pdf failed: invalid URL "${url}"`;
 				}
 				try {
+					assertCurrent?.();
 					const resp = await safeFetch(url, {
 						headers: {
 							"User-Agent": USER_AGENT,
@@ -161,13 +162,16 @@ export function createPdfReadTools(dir: string, options: { signal?: AbortSignal 
 					if (bytes.length === 0) throw new Error("Empty response");
 					if (bytes.length > MAX_PDF_BYTES) throw new Error("PDF too large (over 25 MB)");
 					const filePath = path.join(/* turbopackIgnore: true */ dir, pdfFileName(url));
+					assertCurrent?.();
 					await fs.writeFile(filePath, bytes);
+					assertCurrent?.();
 					try {
 						await pdfProbe(filePath);
 					} catch {
 						await fs.rm(filePath, { force: true });
 						throw new Error("The download is not a readable PDF");
 					}
+					assertCurrent?.();
 					startDocling(filePath);
 					const info = await pdfInfo(filePath);
 					const summary: PdfFetchSummary = {
@@ -195,6 +199,7 @@ export function createPdfReadTools(dir: string, options: { signal?: AbortSignal 
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_info failed: path must stay inside this job's download dir`;
 				try {
+					assertCurrent?.();
 					const info = await pdfInfo(scoped);
 					const source = textSource(docling.get(scoped));
 					return {
@@ -221,6 +226,7 @@ export function createPdfReadTools(dir: string, options: { signal?: AbortSignal 
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_extract failed: path must stay inside this job's download dir`;
 				try {
+					assertCurrent?.();
 					const entry = docling.get(scoped);
 					const source = textSource(entry);
 					let text: string;
@@ -247,6 +253,7 @@ export function createPdfReadTools(dir: string, options: { signal?: AbortSignal 
 				const scoped = scopedPath(dir, filePath);
 				if (!scoped) return `pdf_search failed: path must stay inside this job's download dir`;
 				try {
+					assertCurrent?.();
 					const entry = docling.get(scoped);
 					const source = textSource(entry);
 					const hits = entry?.state === "ready"

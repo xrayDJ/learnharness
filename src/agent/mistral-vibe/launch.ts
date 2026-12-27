@@ -11,7 +11,7 @@ export class VibeLaunchError extends Error {}
 /** A version that never runs here (outdated or unsupported), as opposed to a failed check. */
 export class VibeVersionRefusedError extends VibeLaunchError {}
 
-export type RunVibeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
+export type RunVibeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; assertDispatch?: () => void };
 /** Starts `vibe-acp`; null when Vibe is not installed. */
 export type RunVibe = (options: RunVibeOptions) => ChildProcessWithoutNullStreams | null | Promise<ChildProcessWithoutNullStreams | null>;
 
@@ -35,7 +35,7 @@ export function createVibeLauncher({
 } = {}): RunVibe {
 	return async (options) => {
 		if (options.signal?.aborted) throw new VibeLaunchError("Request was aborted");
-		const { binary, status } = await resolveVibeInstallation(findBinary, readVersion, options.signal);
+		const { binary, status } = await resolveVibeInstallation(findBinary, readVersion, options.signal, options.assertDispatch);
 		if (options.signal?.aborted) throw new VibeLaunchError("Request was aborted");
 		if (status.state === "not-found") return null;
 		if (status.state === "update-required") {
@@ -47,6 +47,7 @@ export function createVibeLauncher({
 		}
 		const acp = acpBinary(binary);
 		if (!acpExists(acp)) throw new VibeLaunchError(`${MistralVibeError.AcpNotFound}. Reinstall Mistral Vibe outside LearnHarness.`);
+		options.assertDispatch?.();
 		return spawnProcess(acp, [], { cwd: options.cwd, env: options.env, stdio: "pipe", windowsHide: true });
 	};
 }
