@@ -468,7 +468,8 @@ ARTIFACT=""
 setup_build() {
 	step "6/7 Build"
 	say "This runs npm ci (reinstalls node_modules), npm run plugins:setup,"
-	say "npm run build, node scripts/build-server.mjs and electron-builder."
+	say "npm run build, node scripts/build-server.mjs, the two payload smoke"
+	say "gates (provider runtime, packaged server boot) and electron-builder."
 	say "It takes a few minutes."
 	confirm "Build the app now?" y || die "stopped before building; nothing was installed"
 	local version builder=()
@@ -496,6 +497,8 @@ setup_build() {
 		say "→ npm run plugins:setup" && npm run plugins:setup &&
 		say "→ npm run build" && rm -rf dist .next/standalone && npm run build &&
 		say "→ node scripts/build-server.mjs" && node scripts/build-server.mjs &&
+		say "→ node scripts/smoke-provider-runtime.mjs" && node scripts/smoke-provider-runtime.mjs &&
+		say "→ node scripts/smoke-server.mjs" && node scripts/smoke-server.mjs &&
 		say "→ electron-builder ${builder[*]}" && npx electron-builder "${builder[@]}" --publish never
 	) || die "the build failed; see the output above"
 	[[ -e $ARTIFACT ]] || die "the build finished but $ARTIFACT is missing"
