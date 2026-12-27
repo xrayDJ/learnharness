@@ -33,7 +33,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 if (process.argv[2] === "--version") {
-	process.stdout.write(`${process.env.FAKE_VIBE_VERSION ?? "vibe 3.2.5"}\n`);
+	process.stdout.write(`${process.env.FAKE_VIBE_VERSION ?? "vibe 3.2.9"}\n`);
 	process.exit(0);
 }
 

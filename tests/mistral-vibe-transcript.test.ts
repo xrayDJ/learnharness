@@ -132,7 +132,7 @@ test("config option entries carry each value, its name when it has one, its desc
 test("tool permissions: bridge tools always, every built-in never, bridge names win", () => {
 	const table = toVibeToolPermissions(["learnharness_ask", "learnharness_read"]);
 	for (const name of VIBE_BUILTIN_TOOLS) assert.equal(table[name]?.permission, "never", name);
-	assert.deepEqual(table.web_fetch, { permission: "never", source: "off" }, "Vibe 3.2.5 offers its native web fetch whatever the permission; only `off` removes it");
+	assert.deepEqual(table.web_fetch, { permission: "never", source: "off" }, "Vibe 3.2.9 offers its native web fetch whatever the permission; only `off` removes it");
 	assert.equal(table.learnharness_ask?.permission, "always");
 	assert.equal(table.learnharness_read?.permission, "always");
 	assert.ok(VIBE_BUILTIN_TOOLS.includes("web_fetch") && VIBE_BUILTIN_TOOLS.includes("bash") && VIBE_BUILTIN_TOOLS.includes("run_typescript"));

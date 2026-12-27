@@ -106,7 +106,7 @@ export interface VibeListModel {
 	thinkingLevels: string[];
 }
 
-/** Vibe 3.2.5's own assumption for a model neither its catalog nor its known-model table knows
+/** Vibe 3.2.9's own assumption for a model neither its catalog nor its known-model table knows
  *  (DEFAULT_CONTEXT_WINDOW): what LearnHarness assumes when it has nothing better. */
 export const VIBE_UNLISTED_MODEL_CONTEXT_WINDOW = 262_144;
 

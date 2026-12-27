@@ -1,7 +1,7 @@
 /**
  * The LearnHarness patch for Mistral Vibe (src/agent/mistral-vibe/patch.ts), run by a real
  * Python against small stand-ins for the Vibe modules it hooks. The live behaviour against
- * Vibe 3.2.5 itself is verified by hand (see docs/mistral-vibe.md).
+ * Vibe 3.2.9 itself is verified by hand (see docs/mistral-vibe.md).
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { ensureVibePatch, VIBE_PATCH_REFUSED_EXIT_CODE, VIBE_PATCH_SOURCE } from
 const PYTHON = spawnSync("python3", ["--version"]).status === 0 ? "python3" : null;
 const skip = PYTHON === null ? "python3 is not installed" : false;
 
-/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.5. */
+/** Stand-ins with the names and shapes the patch hooks in Vibe 3.2.9. */
 const FAKE_VIBE: Record<string, string> = {
 	"mistralai_vibe_local_harness/__init__.py": "from mistralai_vibe_local_harness._native import HarnessSession\n",
 	"mistralai_vibe_local_harness/_native.py": `
@@ -87,8 +87,9 @@ const EXPECTED_CONTEXT_SETTINGS = { ...CONTEXT_SETTINGS, compaction: { mode: "di
 const MOVED_FROM_JSON = JSON.stringify(CONTEXT_SETTINGS);
 const CAPABILITIES = {
 	tool_groups: [
-		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "programmatic" }] },
-		{ name: "mcp_other", tools: [{ name: "x", exposure: "programmatic" }] },
+		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "programmatic" }], skills: [{ name: "review" }] },
+		{ name: "mcp_other", tools: [{ name: "x", exposure: "programmatic" }], skills: [{ name: "other" }] },
+		{ name: "mcp_legacy", tools: [{ name: "y", exposure: "programmatic" }] },
 	],
 	skills: [{ name: "review" }],
 	agent_types: [],
@@ -174,15 +175,16 @@ test("switched on inside Vibe: only the LearnHarness tools, direct, no skills, t
 	assert.deepEqual(output.received[1]![1].settings?.context, EXPECTED_CONTEXT_SETTINGS, "restore rewrites the config it is given too");
 	assert.equal(output.received[1]![2], MOVED_FROM_JSON, "restore leaves moved_from_json, the context the session was written with, alone");
 	assert.deepEqual(created.capabilities!.tool_groups, [
-		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "direct" }] },
-		{ name: "mcp_other", tools: [{ name: "x", exposure: "programmatic" }] },
-	], "only LearnHarness's own MCP server becomes direct");
+		{ name: "mcp_learnharness", tools: [{ name: "read", exposure: "direct" }], skills: [] },
+		{ name: "mcp_other", tools: [{ name: "x", exposure: "programmatic" }], skills: [] },
+		{ name: "mcp_legacy", tools: [{ name: "y", exposure: "programmatic" }] },
+	], "only LearnHarness's own MCP server becomes direct; a group's own skills (Vibe 3.2.9) are cleared like the session's, and a group without them (3.2.5) is left as is");
 	assert.deepEqual(created.capabilities!.skills, []);
 	assert.deepEqual(created.plugins![0]!.capabilities.skills, [], "plugin contexts carry no skills either");
 	assert.deepEqual(created.plugins!.map((plugin) => plugin.path), ["vibe-session-store/plugins/packages/b7/hash", "/home/u/.vibe/plugin-data/mine"],
 		"the throwaway store's random folder gets one fixed name, so the system prompt and its cache stay stable across turns; other paths stay");
 	const changes = output.received[2]![1].changes!;
-	assert.deepEqual(changes.map((change) => change.type), ["settings", "capabilities"], "a reconfiguration arrives as Vibe 3.2.5's change list");
+	assert.deepEqual(changes.map((change) => change.type), ["settings", "capabilities"], "a reconfiguration arrives as Vibe 3.2.9's change list");
 	const [settingsChange, capabilitiesChange] = changes;
 	assert.deepEqual(settingsChange.value.context, EXPECTED_CONTEXT_SETTINGS, "later reconfigurations cannot re-enable Vibe compaction");
 	assert.deepEqual(settingsChange.value.context.model_facts.image_cost, { kind: "fixed", tokens: 3080 }, "nor set aside Vibe's image cost");

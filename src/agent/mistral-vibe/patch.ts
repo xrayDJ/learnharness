@@ -15,7 +15,7 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
 /**
  * A `sitecustomize.py` that Vibe's own Python loads at startup when LearnHarness
  * puts its folder on PYTHONPATH. No Vibe file is changed; your `vibe` in a terminal
- * never loads it. Verified against Vibe 3.2.5 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
+ * never loads it. Verified against Vibe 3.2.9 only (MISTRAL_VIBE_SUPPORTED_VERSIONS).
  *
  * Every configuration Vibe hands its native core passes through
  * HarnessSession.create/restore/apply as JSON (argument 0). The patch wraps that
@@ -30,7 +30,7 @@ export const VIBE_PATCH_REFUSED_EXIT_CODE = 78;
  * every turn of a LearnHarness chat routes alike (Vibe would use a new session's id).
  * Paths in Vibe's throwaway session store, which vary per process and reach the
  * system prompt, are given one fixed name so that prompt, and the cache, stay stable.
- * Vibe 3.2.5's model_facts.max_images and compaction_model_max_images are left
+ * Vibe 3.2.9's model_facts.max_images and compaction_model_max_images are left
  * unchanged: LearnHarness adopts Vibe's provider-specific image limits.
  * Automatic compaction is disabled in settings.context: LearnHarness's own
  * between-turn compactor is the only compaction system.
@@ -84,10 +84,14 @@ def _rewrite(node):
         node["large_output"] = dict(DISABLED)
     if isinstance(node.get("tool_groups"), list):
         for group in node["tool_groups"]:
-            if isinstance(group, dict) and group.get("name") == MCP_GROUP:
-                for tool in group.get("tools") or []:
-                    if isinstance(tool, dict):
-                        tool["exposure"] = "direct"
+            if isinstance(group, dict):
+                # Vibe 3.2.9 groups carry their own skills, which it adds to the session's.
+                if "skills" in group:
+                    group["skills"] = []
+                if group.get("name") == MCP_GROUP:
+                    for tool in group.get("tools") or []:
+                        if isinstance(tool, dict):
+                            tool["exposure"] = "direct"
         if "skills" in node:
             node["skills"] = []
     return node
