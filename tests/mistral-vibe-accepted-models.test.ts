@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { AcceptedModels } from "../src/agent/mistral-vibe/accepted-models.ts";
+import { ACCEPTED_MODELS_MAX_AGE_MS, AcceptedModels } from "../src/agent/mistral-vibe/accepted-models.ts";
 import { VIBE_UNLISTED_MODEL_CONTEXT_WINDOW, parseVibeCatalog, readVibeModelRoutes, type VibeCatalog, type VibeListModel, type VibeModelRoutes } from "../src/agent/mistral-vibe/catalog.ts";
 import { offeredModels, vibeAcceptedModels, vibeModels } from "../src/agent/mistral-vibe/models.ts";
 
@@ -285,4 +285,43 @@ name = "catalog-x"
 	assert.equal(routes.mistralServed("pinned-x"), false, "a provider with no backend key");
 	assert.equal(routes.mistralServed("default-x"), true, "a models entry that names no provider");
 	assert.equal(routes.mistralServed("unlisted-x"), true, "no models entry at all");
+});
+
+test("Vibe's answer stays in force until a newer one replaces it; its age only decides when Vibe is asked again", async () => {
+	let clock = 1_000_000;
+	let probes = 0;
+	let release: (() => void) | undefined;
+	const listedModel = (alias: string): VibeListModel => ({ alias, name: alias, modelName: alias, thinkingLevels: [] });
+	const accepted = new AcceptedModels(() => new Promise((resolve) => { probes++; release = () => resolve([listedModel("a")]); }), ACCEPTED_MODELS_MAX_AGE_MS, () => clock);
+	accepted.ensure("key");
+	assert.equal(probes, 1, "no answer yet: Vibe is asked");
+	release!();
+	await accepted.refresh("key");
+	assert.deepEqual([...accepted.get("key")!.keys()], ["a"]);
+	clock += ACCEPTED_MODELS_MAX_AGE_MS - 1;
+	accepted.ensure("key");
+	assert.equal(probes, 1, "a fresh answer is not asked again");
+	clock += 2;
+	accepted.ensure("key");
+	assert.equal(probes, 2, "an aged answer is asked again in the background");
+	assert.deepEqual([...accepted.get("key")!.keys()], ["a"], "and keeps answering until the new one arrives");
+	release!();
+	await accepted.refresh("key");
+	assert.equal(accepted.get("other"), undefined, "another catalog version has no answer");
+});
+
+test("a late probe for an old catalog version never displaces the answer of the current one", async () => {
+	const listedModel = (alias: string): VibeListModel => ({ alias, name: alias, modelName: alias, thinkingLevels: [] });
+	let pending: ((models: VibeListModel[]) => void)[] = [];
+	const model = new AcceptedModels((): Promise<VibeListModel[]> => new Promise((resolve) => { pending = [...pending, (list) => resolve(list)]; }));
+	const old = model.refresh("old");
+	const current = model.refresh("current");
+	assert.equal(pending.length, 2);
+	pending[1]!([listedModel("fresh")]);
+	await current;
+	assert.deepEqual([...model.get("current")!.keys()], ["fresh"]);
+	pending[0]!([listedModel("stale")]);
+	await old;
+	assert.deepEqual([...model.get("current")!.keys()], ["fresh"], "the current answer survives the late old probe");
+	assert.deepEqual([...model.get("old")!.keys()], ["stale"], "the old version's answer is kept under its own key");
 });

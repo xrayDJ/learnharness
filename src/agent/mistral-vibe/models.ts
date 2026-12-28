@@ -1,6 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 import { AcceptedModels } from "./accepted-models.ts";
+import { MISTRAL_VIBE_PROVIDER } from "./constants.ts";
+import { vibeModelUnavailableMessage, vibeModelUnaskableMessage } from "../../core/contracts/mistral-vibe.ts";
 import { readVibeCatalog, readVibeModelRoutes, toListedVibeModel, type VibeCatalog, type VibeListModel, type VibeModelRoutes } from "./catalog.ts";
 
 /** Test seam (liveProcessIdleTimeoutMs idiom): what Vibe listed for the current catalog and config files. */
@@ -44,4 +46,33 @@ export async function refreshVibeModels(): Promise<{ catalog: VibeCatalog; model
 	const catalog = readVibeCatalog();
 	if (catalog.key && catalog.models.length > 0) await vibeAcceptedModels.current.refresh(catalog.key);
 	return { catalog, models: vibeModels({}, catalog) };
+}
+
+/** Whether `spec` names a model that can run now; every provider but Vibe answers from its catalog. */
+export function vibeModelOffered(spec: { provider: string; id: string }, catalog: VibeCatalog = readVibeCatalog()): boolean {
+	return spec.provider !== MISTRAL_VIBE_PROVIDER || vibeModels({}, catalog).some((model) => model.id === spec.id);
+}
+
+/**
+ * Waits for Vibe's answer when `spec` names a model it has not listed yet: a config.toml alias joins the
+ * offered list only once Vibe lists it, and the turn's admission has already started that probe. A turn
+ * then waits for it (bounded by the probe's own timeout) instead of failing until a retry lands later.
+ * It also waits while an aged answer is being renewed, so a model Vibe has started listing again is not
+ * refused on the old answer; a fresh answer it does not name stands until a newer one replaces it.
+ */
+export async function awaitVibeModelOffered(spec: { provider: string; id: string }): Promise<void> {
+	if (vibeModelOffered(spec)) return;
+	const catalog = readVibeCatalog();
+	if (catalog.key && (vibeAcceptedModels.current.get(catalog.key) === undefined || vibeAcceptedModels.current.refreshing(catalog.key))) {
+		await vibeAcceptedModels.current.refresh(catalog.key);
+	}
+}
+
+/** Why `spec` cannot run on Vibe right now, or undefined when it can. Without Vibe's answer (Vibe could not
+ *  be asked) LearnHarness cannot say whether it runs the model; with it, the model is one Vibe did not list. */
+export function vibeModelRefusal(spec: { provider: string; id: string }, catalog: VibeCatalog = readVibeCatalog()): string | undefined {
+	if (vibeModelOffered(spec, catalog)) return undefined;
+	return catalog.key && vibeAcceptedModels.current.get(catalog.key) !== undefined
+		? vibeModelUnavailableMessage(spec.id)
+		: vibeModelUnaskableMessage(spec.id);
 }

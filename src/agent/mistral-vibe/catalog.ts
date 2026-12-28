@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,8 +18,9 @@ const PLACEHOLDER_MAX_TOKENS = 32_768;
 export interface VibeCatalog {
 	state: MistralVibeCatalogState;
 	models: Model<Api>[];
-	/** What a probe of Vibe's model list depends on: the cache file's and config.toml's path, size and mtime.
-	 *  Absent when there is no cache file. */
+	/** What a probe of Vibe's model list depends on: the cache file's path and model ids, and config.toml's path and
+	 *  contents. Vibe rewrites its cache periodically; a rewrite that lists the same models keeps the key, so the
+	 *  answer Vibe gave stays in force. Absent when there is no cache file. */
 	key?: string;
 }
 
@@ -194,29 +196,36 @@ export function parseVibeCatalog(text: string, nowSeconds: number): VibeCatalog 
 	return { state: "ready", models };
 }
 
-/** What a probe of Vibe's model list depends on: the cache file's and config.toml's path, size and mtime. */
-function probeKey(catalogFile: string, catalog: fs.Stats, configFile: string): string {
+/** What a probe of Vibe's model list depends on: the cache file's path and model ids, and config.toml's path and
+ *  contents (a rewrite that changes neither keeps Vibe's last answer in force). */
+function probeKey(catalogFile: string, models: readonly Model<Api>[], configFile: string): string {
+	const hash = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
 	let config = "missing";
 	try {
-		const stat = fs.statSync(/* turbopackIgnore: true */ configFile);
-		config = `${stat.size}\0${stat.mtimeMs}`;
+		config = hash(fs.readFileSync(/* turbopackIgnore: true */ configFile, "utf8"));
 	} catch { /* No config.toml: Vibe runs on its defaults. */ }
-	return `${catalogFile}\0${catalog.size}\0${catalog.mtimeMs}\0${configFile}\0${config}`;
+	const ids = hash(JSON.stringify(models.map((model) => model.id).sort()));
+	return `${catalogFile}\0${ids}\0${configFile}\0${config}`;
 }
 
-let memo: { key: string; catalog: VibeCatalog } | undefined;
+let memo: { statKey: string; catalog: VibeCatalog } | undefined;
 
 /** Read-only, never throws. Memoized on both files' path, size, mtime and the TTL hour. */
 export function readVibeCatalog(file = vibeCatalogPath(), now = Date.now(), configFile = vibeConfigPath()): VibeCatalog {
 	let stat: fs.Stats;
 	try { stat = fs.statSync(/* turbopackIgnore: true */ file); } catch { return { state: "missing", models: [] }; }
 	const nowSeconds = Math.floor(now / 1000);
-	const fileKey = probeKey(file, stat, configFile);
-	const key = `${fileKey}\0${Math.floor(nowSeconds / 3600)}`;
-	if (memo?.key === key) return memo.catalog;
+	let configStat = "missing";
+	try {
+		const config = fs.statSync(/* turbopackIgnore: true */ configFile);
+		configStat = `${config.size}\0${config.mtimeMs}`;
+	} catch { /* No config.toml. */ }
+	const statKey = `${file}\0${stat.size}\0${stat.mtimeMs}\0${configFile}\0${configStat}\0${Math.floor(nowSeconds / 3600)}`;
+	if (memo?.statKey === statKey) return memo.catalog;
 	let text: string;
-	try { text = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8"); } catch { return { state: "unreadable", models: [], key: fileKey }; }
-	const catalog = { ...parseVibeCatalog(text, nowSeconds), key: fileKey };
-	memo = { key, catalog };
+	try { text = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8"); } catch { return { state: "unreadable", models: [], key: probeKey(file, [], configFile) }; }
+	const parsed = parseVibeCatalog(text, nowSeconds);
+	const catalog = { ...parsed, key: probeKey(file, parsed.models, configFile) };
+	memo = { statKey, catalog };
 	return catalog;
 }

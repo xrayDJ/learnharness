@@ -10,6 +10,7 @@ import {
 } from "../agent/teacher-agent.ts";
 import { piEngineForSpec, type DispatchTransportPolicy, type PiEngine } from "../agent/models.ts";
 import { MISTRAL_VIBE_PROVIDER } from "../agent/mistral-vibe/constants.ts";
+import { awaitVibeModelOffered, vibeModelRefusal } from "../agent/mistral-vibe/models.ts";
 import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
@@ -504,6 +505,10 @@ export async function handleChatInput(
 		},
 		noDispatch: (kind) => requestCycle?.noDispatch(kind),
 	};
+	// A model Vibe has not listed yet (a config.toml alias while its catalog refreshes) waits for Vibe's answer.
+	await awaitVibeModelOffered(conversation);
+	const vibeRefusal = vibeModelRefusal(conversation);
+	if (vibeRefusal) return Response.json({ error: vibeRefusal }, { status: 503 });
 	let conversationEngine: PiEngine;
 	let compactionEngine: PiEngine;
 	try {

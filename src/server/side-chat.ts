@@ -16,6 +16,7 @@ import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { resolveSideQuestionSpec } from "../core/settings-resolution.ts";
 import { modelsNotConfigured, providerKeyMissing as providerKeyMissingEnvelope } from "../core/settings.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
+import { awaitVibeModelOffered, vibeModelRefusal } from "../agent/mistral-vibe/models.ts";
 import { isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
 import { usageWasAdmitted } from "../agent/subscription-request-cycle.ts";
@@ -433,6 +434,9 @@ async function productionEngineFor(record: ChatRecord): Promise<SideEngine | Res
 	if (!spec) return Response.json(modelsNotConfigured(["strong"]), { status: 503 });
 	if (isSubscriptionProvider(spec.provider) || spec.provider === ANTIGRAVITY_PROVIDER) await refreshConnectionCatalog(spec.provider);
 	if (!providerKeyPresent(spec.provider)) return Response.json(providerKeyMissingEnvelope(spec.provider, ["strong"]), { status: 503 });
+	await awaitVibeModelOffered(spec);
+	const vibeRefusal = vibeModelRefusal(spec);
+	if (vibeRefusal) return Response.json({ error: vibeRefusal }, { status: 503 });
 	try {
 		let denied = false;
 		const pluginKind = sessionKind.status === "plugin" ? sessionKind : null;

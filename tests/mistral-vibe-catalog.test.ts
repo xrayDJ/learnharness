@@ -113,7 +113,7 @@ test("reads the cache file read-only and reports a missing one", (t) => {
 	assert.deepEqual(read().models.map((m) => m.id), ["m1", "m22"], "a changed file is re-read");
 });
 
-test("the catalog key covers config.toml too, so Vibe is asked again after either file changes", (t) => {
+test("the catalog key follows the cache's model ids and config.toml's contents, not their timestamps", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "vibe-catalog-key-test-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const file = join(dir, "model_catalog_cache.json");
@@ -124,11 +124,13 @@ test("the catalog key covers config.toml too, so Vibe is asked again after eithe
 	assert.equal(key(), first);
 	writeFileSync(config, 'active_model = "m1"\n');
 	const second = key();
-	assert.notEqual(second, first);
-	writeFileSync(config, 'active_model = "m2"\n# a longer file\n');
-	assert.notEqual(key(), second);
+	assert.notEqual(second, first, "a config.toml change is a new key");
+	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW + 1, models: [model("m1")] } }));
+	assert.equal(key(), second, "a cache rewrite that lists the same models keeps the key");
+	writeFileSync(config, 'active_model = "m1"\n');
+	assert.equal(key(), second, "a rewritten but unchanged config.toml keeps the key");
 	writeFileSync(file, cache({ k: { stored_at_timestamp: NOW, models: [model("m1"), model("m2")] } }));
-	assert.notEqual(key(), second, "a changed cache file is a new key too");
+	assert.notEqual(key(), second, "a changed model list is a new key");
 });
 
 test("the cache lives in $VIBE_HOME, else ~/.vibe, like Vibe's get_vibe_home()", () => {
